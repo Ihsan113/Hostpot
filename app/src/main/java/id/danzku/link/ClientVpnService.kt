@@ -258,8 +258,6 @@ class ClientVpnService : VpnService() {
         super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
-
     companion object {
         const val ACTION_STATUS = "id.danzku.link.CLIENT_TUNNEL_STATUS"
         const val ACTION_STOP = "id.danzku.link.STOP_CLIENT_TUNNEL"
