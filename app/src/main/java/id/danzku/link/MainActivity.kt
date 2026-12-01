@@ -198,7 +198,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
         page.addView(header, bottomMargin(28))
 
-        page.addView(text("Internet,\\nlebih mudah dibagikan.", 29f, primaryText, true), bottomMargin(9))
+        page.addView(text("Internet,\nlebih mudah dibagikan.", 29f, primaryText, true), bottomMargin(9))
         page.addView(text(
             "Hubungkan dua perangkat secara langsung. Satu menjadi Host, satu lagi menerima koneksi.",
             13f,
@@ -302,7 +302,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         }
 
         if (wideLayout) {
-            actionRow.addView(hostCard, LinearLayout.LayoutParams(0, -1, 1f).apply {
+            actionRow.addView(hostCard, LinearLayout.LayoutParams(0, -2, 1f).apply {
                 marginEnd = dp(7)
             })
             actionRow.addView(clientCard, LinearLayout.LayoutParams(0, -1, 1f).apply {
@@ -349,7 +349,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         page.addView(disconnectButton, bottomMargin(20))
 
         val footnote = text(
-            "WI-FI DIRECT  •  SOCKS5  •  VPN TUNNEL\\nANDROID 12+  ·  TANPA ROOT",
+            "WI-FI DIRECT  •  SOCKS5  •  VPN TUNNEL\nANDROID 12+  ·  TANPA ROOT",
             9f,
             secondaryText,
             true
