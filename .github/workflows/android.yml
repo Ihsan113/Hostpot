@@ -32,6 +32,37 @@ jobs:
         run: |
           sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
+      - name: Download pinned Hev tunnel AAR
+        run: |
+          mkdir -p app/libs
+          curl -fL --retry 3 \
+            "https://github.com/heiher/hev-socks5-tunnel/releases/download/snapshot/hev-socks5-tunnel.aar" \
+            -o app/libs/hev-socks5-tunnel.aar
+          echo "b238919e94289d88f28df8ab604b3fc96958c51c49cbb32b36031497ad6edd65  app/libs/hev-socks5-tunnel.aar" | sha256sum --check
+
+      - name: Build Hev SOCKS5 Server native library
+        run: |
+          wget -q https://dl.google.com/android/repository/android-ndk-r27d-linux.zip
+          unzip -q android-ndk-r27d-linux.zip
+
+          git clone --depth 1 https://github.com/heiher/hev-socks5-server.git /tmp/hev-socks5-server
+          git -C /tmp/hev-socks5-server fetch --depth 1 origin 1d195e5bf76f584dcea6e64686f7401e89dbe355
+          git -C /tmp/hev-socks5-server checkout 1d195e5bf76f584dcea6e64686f7401e89dbe355
+          git -C /tmp/hev-socks5-server submodule update --init --recursive
+
+          cd /tmp/hev-socks5-server
+          ln -sfn . jni
+          "$GITHUB_WORKSPACE/android-ndk-r27d/ndk-build" \
+            APP_MODULES=hev-socks5-server \
+            APP_ABI="armeabi-v7a arm64-v8a x86 x86_64" \
+            -j2
+
+          for abi in armeabi-v7a arm64-v8a x86 x86_64; do
+            mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
+            cp "libs/$abi/libhev-socks5-server.so" \
+              "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/"
+          done
+
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v6
         with:

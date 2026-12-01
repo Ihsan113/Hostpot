@@ -1,20 +1,19 @@
 # Danzku Link
 
-**Danzku Link** is a lightweight Android app prototype for pairing two phones over Wi-Fi Direct.
+Danzku Link is a lightweight Android app for pairing two phones over Wi-Fi Direct and tunnelling the Client's traffic through the Host's mobile-data connection.
 
-## Current status: 0.2.0
+## Current development milestone: 0.3.0
 
-Implemented in this milestone:
-- One APK with Host and Client actions.
-- Wi-Fi Direct group creation on the Host.
-- Host reads the generated group SSID and passphrase from Android.
-- QR pairing payload with app/version validation and a five-minute expiry.
-- QR generation with ZXing and QR scanning through Google Code Scanner.
-- Client joins the Wi-Fi Direct group using the QR-provided SSID and passphrase.
-- Runtime permission handling for Android 12 and Android 13+.
-- GitHub Actions debug APK workflow.
+This milestone adds the intended end-to-end data path:
 
-**Important:** This milestone establishes local Wi-Fi Direct pairing only. It does NOT yet forward the Host's mobile-data connection to the Client. After pairing, the Client can be connected to the local Wi-Fi Direct group while internet access remains unavailable. Do not treat this as a finished NetShare replacement yet.
+- Host creates a Wi-Fi Direct group.
+- Host starts an authenticated SOCKS5 server bound to the Wi-Fi Direct group-owner IP.
+- Host shows a QR containing Wi-Fi Direct credentials, the Host relay address, a per-session SOCKS5 username/password, and a five-minute expiry.
+- Client scans the QR, joins the Wi-Fi Direct group, asks Android for VPN permission, and starts a local VpnService.
+- The Client VPN uses HevSocks5Tunnel (tun2socks) to send TCP and UDP-over-TCP through the Host's HevSocks5Server.
+- The Client app's own traffic is excluded from the VPN so its SOCKS connection can reach the Host rather than loop back into the tunnel.
+
+**This is an integration build, not yet a verified NetShare replacement.** It must be tested on two physical phones. Android vendor Wi-Fi Direct behavior, mobile-data routing on the Host, UDP forwarding, DNS, IPv6 and background-service lifecycle can vary. The UI reports that the tunnel started; only a real browsing/traffic test confirms end-to-end Internet forwarding.
 
 ## Platform and build
 
@@ -22,42 +21,58 @@ Implemented in this milestone:
 - Compile/target SDK: 35
 - Kotlin + Android native views
 - JDK 17, Gradle 8.9
+- QR scanner: Google Code Scanner 16.1.0 (compatible Google Play services required)
 - QR generator: ZXing Core 3.5.4
-- QR scanner: Google Code Scanner 16.1.0 (requires compatible Google Play services and downloads its scanner module when needed)
+- Tunnel: HevSocks5Tunnel AAR, pinned by SHA-256 in CI
+- Host relay: HevSocks5Server, compiled for armv7, arm64, x86 and x86_64 using Android NDK r27d
 - Package: id.danzku.link
 
-GitHub Actions builds a debug APK on pushes to main, pull requests, or manual workflow dispatch.
+## Build with GitHub Actions
+
+The workflow downloads the pinned Hev tunnel AAR, verifies its SHA-256, compiles the Hev SOCKS5 server JNI library, then builds and uploads the APK.
 
 1. Open the Actions tab.
 2. Select **Android CI**.
 3. Open the latest successful run.
 4. Download **Danzku-Link-debug-apk**.
 
-## Test checklist
+## Pairing flow
 
-- [ ] Install the same APK on two Android 12+ phones.
-- [ ] Turn Wi-Fi on on both phones.
-- [ ] On Host, tap **Bagikan Internet** and allow Nearby Wi-Fi Devices (Android 13+) or Location (Android 12).
-- [ ] Wait for the QR code to appear.
-- [ ] On Client, tap **Terima Internet**, scan the QR, and allow the permission.
-- [ ] Confirm the system reports a Wi-Fi Direct connection on both devices.
-- [ ] Confirm disconnect removes the group.
+1. Install the same APK on both phones.
+2. Turn Wi-Fi on on both phones. The Host also needs working mobile data.
+3. On the Host, tap **Bagikan Internet** and grant Nearby Wi-Fi Devices (Android 13+) or Location (Android 12).
+4. Wait for the Host relay status and QR to appear.
+5. On the Client, tap **Terima Internet**, grant the same Wi-Fi permission, and scan the Host QR.
+6. Approve Android's VPN permission prompt on the Client.
+7. Wait for the Client tunnel status, then test a browser or app.
 
-Wi-Fi Direct availability and behavior vary by device vendor. The app must be tested on real hardware.
+The QR contains temporary network credentials and is not encrypted. Only show it to the intended receiver. It expires after five minutes; create a fresh QR before sharing it again.
 
-## Technical limitation and next milestone
+## Stop
 
-A Wi-Fi Direct group is a local link, not an internet-sharing mechanism. Android's ordinary app sandbox cannot simply enable kernel IP forwarding/NAT. The next milestone needs a user-space forwarding design, including a host-side proxy/server and a receiver-side VPN/tunnel or explicit proxy setup. TCP, UDP, DNS, IPv4/IPv6, lifecycle, battery use, and Android vendor compatibility all need testing.
+Use the disconnect action in the app to stop local VPN/relay services and remove the Wi-Fi Direct group.
+
+## Native notices
+
+The app integrates HevSocks5Server and HevSocks5Tunnel, both MIT-licensed projects by hev. Copyright and MIT license text are included in the app's open-source notice asset.
+
+## Known limitations / next tests
+
+- End-to-end traffic must be tested on two physical devices; CI can only compile the code.
+- Host outbound Internet uses Android's selected default network. If Android selects a different upstream network, test and adjust network binding.
+- Some Android vendors may limit Wi-Fi Direct group ownership or concurrent mobile-data use.
+- Google Code Scanner requires compatible Google Play services.
+- Test TCP, UDP, DNS, IPv4, IPv6, reconnection, notification permission, and app/process lifecycle.
+- The current relay is designed for one Client session at a time.
 
 ## Roadmap
 
-- [x] Native Android project skeleton
-- [x] Host/Client mode-selection UI
-- [x] GitHub Actions debug APK workflow
-- [x] Wi-Fi Direct Host group creation
-- [x] QR pairing payload and Client join request
-- [ ] Validate real-device QR pairing on Android 12 and Android 13+
-- [ ] Host-side traffic forwarding
-- [ ] Client-side VPN/tunnel integration
-- [ ] TCP/UDP/DNS/IPv6 handling and reconnect behavior
-- [ ] Release signing and optimized release APK
+- [x] Native Android project and GitHub Actions build
+- [x] Wi-Fi Direct Host/Client pairing
+- [x] QR pairing with five-minute expiry
+- [x] Authenticated Host SOCKS5 service integration
+- [x] Client VpnService + tun2socks integration
+- [ ] Two-device end-to-end verification on Android 12 and 13+
+- [ ] Traffic counters and connection diagnostics
+- [ ] Multi-client relay management and reconnect recovery
+- [ ] Signed release APK

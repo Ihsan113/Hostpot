@@ -2,13 +2,18 @@ package id.danzku.link
 
 import android.Manifest
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
-import android.content.pm.PackageManager
 import android.view.Gravity
 import android.view.View
 import android.widget.ImageView
@@ -22,6 +27,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import java.security.SecureRandom
 
 class MainActivity : Activity(), WifiDirectController.Listener {
 
@@ -32,9 +38,63 @@ class MainActivity : Activity(), WifiDirectController.Listener {
     private val secondaryText = Color.rgb(157, 172, 188)
 
     private lateinit var wifiDirect: WifiDirectController
-    private var statusMessage = "Pilih peran untuk memulai koneksi lokal."
+    private var statusMessage = "Pilih peran untuk memulai koneksi."
     private var qrBitmap: Bitmap? = null
+    private var pendingHostSession: HostSession? = null
+    private var activeHostSession: HostSession? = null
+    private var pendingPairing: WifiPairing? = null
     private var pendingPermissionAction: (() -> Unit)? = null
+    private var waitingForVpnConsent = false
+    private var clientStartRequested = false
+    private var serviceReceiverRegistered = false
+
+    private val serviceReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                HostRelayService.ACTION_STATUS -> {
+                    val ready = intent.getBooleanExtra(HostRelayService.EXTRA_READY, false)
+                    val message = intent.getStringExtra(HostRelayService.EXTRA_MESSAGE)
+                        ?: "Status relay Host berubah."
+                    if (ready) {
+                        val session = pendingHostSession
+                        if (session != null) {
+                            activeHostSession = session
+                            pendingHostSession = null
+                            refreshHostQr()
+                            statusMessage = "Relay Host aktif. Minta HP penerima scan QR."
+                        } else {
+                            statusMessage = message
+                        }
+                    } else {
+                        pendingHostSession = null
+                        activeHostSession = null
+                        qrBitmap = null
+                        statusMessage = message
+                    }
+                    render()
+                }
+
+                ClientVpnService.ACTION_STATUS -> {
+                    statusMessage = intent.getStringExtra(ClientVpnService.EXTRA_MESSAGE)
+                        ?: "Status tunnel Client berubah."
+                    clientStartRequested = intent.getBooleanExtra(
+                        ClientVpnService.EXTRA_READY,
+                        false
+                    )
+                    render()
+                }
+            }
+        }
+    }
+
+    private data class HostSession(
+        val ssid: String,
+        val p2pPassphrase: String,
+        val hostAddress: String,
+        val proxyPort: Int,
+        val proxyUsername: String,
+        val proxyPassword: String
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,6 +102,16 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         window.navigationBarColor = backgroundColor
         wifiDirect = WifiDirectController(this, this)
         render()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        registerServiceReceiver()
+    }
+
+    override fun onStop() {
+        unregisterServiceReceiver()
+        super.onStop()
     }
 
     override fun onResume() {
@@ -59,6 +129,31 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         super.onDestroy()
     }
 
+    private fun registerServiceReceiver() {
+        if (serviceReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(HostRelayService.ACTION_STATUS)
+            addAction(ClientVpnService.ACTION_STATUS)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(serviceReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(serviceReceiver, filter)
+        }
+        serviceReceiverRegistered = true
+    }
+
+    private fun unregisterServiceReceiver() {
+        if (!serviceReceiverRegistered) return
+        try {
+            unregisterReceiver(serviceReceiver)
+        } catch (_: IllegalArgumentException) {
+        }
+        serviceReceiverRegistered = false
+    }
+
     private fun render() {
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -69,7 +164,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         page.addView(text("DANZKU  /  LINK", 12f, accentColor, true), bottomMargin(16))
         page.addView(text("Internet,\nlebih mudah dibagikan.", 29f, primaryText, true), bottomMargin(10))
         page.addView(text(
-            "Gunakan aplikasi yang sama di kedua HP. Hubungkan lewat Wi-Fi Direct dan QR.",
+            "Satu APK untuk dua HP. Hubungkan lewat Wi-Fi Direct, lalu teruskan trafik melalui tunnel.",
             14f,
             secondaryText
         ), bottomMargin(22))
@@ -97,20 +192,20 @@ class MainActivity : Activity(), WifiDirectController.Listener {
             }
             qrCard.addView(qrImage, LinearLayout.LayoutParams(dp(232), dp(232)))
             val caption = TextView(this).apply {
-                text = "SCAN DARI HP PENERIMA"
-                textSize = 11f
+                text = "SCAN DARI HP PENERIMA • BERLAKU 5 MENIT"
+                textSize = 10f
                 setTextColor(Color.rgb(25, 42, 48))
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
             }
             qrCard.addView(caption, topMargin(8))
-            page.addView(qrCard, bottomMargin(18))
+            page.addView(qrCard, bottomMargin(14))
         }
 
         page.addView(actionCard(
             "MODE HOST",
             "Bagikan Internet",
-            "Buat grup Wi-Fi Direct lalu tampilkan QR pairing.",
+            "Buat grup Wi-Fi Direct dan mulai relay internet.",
             "MULAI HOST  →"
         ) {
             withWifiPermission { wifiDirect.createGroup() }
@@ -119,24 +214,36 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         page.addView(actionCard(
             "MODE CLIENT",
             "Terima Internet",
-            "Scan QR dari HP Host untuk bergabung ke grup.",
+            "Scan QR Host, gabung ke jaringan, lalu aktifkan VPN.",
             "SCAN QR  →"
         ) {
             withWifiPermission { scanPairingQr() }
         }, bottomMargin(12))
 
+        if (activeHostSession != null) {
+            page.addView(actionCard(
+                "PAIRING",
+                "Perbarui QR",
+                "Buat kode pairing baru dengan masa berlaku lima menit.",
+                "BUAT QR BARU"
+            ) {
+                refreshHostQr()
+                statusMessage = "QR pairing baru siap dipindai."
+                render()
+            }, bottomMargin(12))
+        }
+
         page.addView(actionCard(
             "KONEKSI",
             "Putuskan koneksi",
-            "Hentikan grup Wi-Fi Direct yang sedang digunakan.",
+            "Matikan relay Host/VPN Client dan hapus grup Wi-Fi Direct.",
             "DISCONNECT"
         ) {
-            qrBitmap = null
-            wifiDirect.removeGroup()
-        }, bottomMargin(20))
+            disconnectAll()
+        }, bottomMargin(18))
 
         val footnote = text(
-            "ANDROID 12+  •  TANPA ROOT  •  TANPA IKLAN\nPAIRING LOKAL • INTERNET FORWARDING BELUM AKTIF",
+            "ANDROID 12+  •  TANPA ROOT  •  TANPA IKLAN\nWI-FI DIRECT + SOCKS5 + VPN TUNNEL",
             9f,
             secondaryText,
             true
@@ -225,9 +332,11 @@ class MainActivity : Activity(), WifiDirectController.Listener {
                         render()
                         return@addOnSuccessListener
                     }
-                    statusMessage = "QR valid. Menghubungkan ke Wi-Fi Direct..."
+                    pendingPairing = pairing
+                    clientStartRequested = false
+                    statusMessage = "QR valid. Menghubungkan ke grup Wi-Fi Direct..."
                     render()
-                    wifiDirect.joinGroup(pairing.ssid, pairing.passphrase)
+                    wifiDirect.joinGroup(pairing.ssid, pairing.p2pPassphrase)
                 }
                 .addOnCanceledListener {
                     statusMessage = "Pemindaian QR dibatalkan."
@@ -249,23 +358,134 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         render()
     }
 
-    override fun onHostCredentials(ssid: String, passphrase: String) {
+    override fun onHostCredentials(ssid: String, passphrase: String, hostAddress: String) {
+        val username = randomToken(12)
+        val password = randomToken(28)
+        val session = HostSession(
+            ssid = ssid,
+            p2pPassphrase = passphrase,
+            hostAddress = hostAddress,
+            proxyPort = HostRelayService.DEFAULT_PORT,
+            proxyUsername = username,
+            proxyPassword = password
+        )
+        pendingHostSession = session
+        activeHostSession = null
+        qrBitmap = null
+        statusMessage = "Grup Wi-Fi Direct siap. Menyalakan relay internet Host..."
+        render()
+
+        val relayIntent = Intent(this, HostRelayService::class.java)
+            .putExtra(HostRelayService.EXTRA_HOST_ADDRESS, hostAddress)
+            .putExtra(HostRelayService.EXTRA_USERNAME, username)
+            .putExtra(HostRelayService.EXTRA_PASSWORD, password)
+            .putExtra(HostRelayService.EXTRA_PORT, session.proxyPort)
+        startServiceCompat(relayIntent)
+    }
+
+    override fun onClientConnected(hostAddress: String) {
+        if (clientStartRequested || waitingForVpnConsent) return
+        val pairing = pendingPairing
+        if (pairing == null) {
+            statusMessage = "Wi-Fi Direct tersambung, tetapi data pairing tidak tersedia. Scan QR ulang."
+            render()
+            return
+        }
+        if (hostAddress != pairing.hostAddress) {
+            statusMessage = "Alamat Host tidak cocok dengan QR. Koneksi ditolak."
+            pendingPairing = null
+            wifiDirect.removeGroup()
+            render()
+            return
+        }
+
+        val prepareIntent = VpnService.prepare(this)
+        if (prepareIntent != null) {
+            waitingForVpnConsent = true
+            statusMessage = "Wi-Fi Direct tersambung. Izinkan VPN untuk meneruskan internet."
+            render()
+            startActivityForResult(prepareIntent, REQUEST_VPN_PERMISSION)
+        } else {
+            startClientTunnel()
+        }
+    }
+
+    @Deprecated("Required for the system VPN consent result on the base Activity.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_VPN_PERMISSION) return
+        waitingForVpnConsent = false
+        if (resultCode == RESULT_OK) {
+            startClientTunnel()
+        } else {
+            clientStartRequested = false
+            statusMessage = "Izin VPN tidak diberikan. Internet belum diteruskan."
+            render()
+        }
+    }
+
+    private fun startClientTunnel() {
+        val pairing = pendingPairing ?: return
+        if (clientStartRequested) return
+        clientStartRequested = true
+        statusMessage = "Menyalakan VPN tunnel menuju Host..."
+        render()
+
+        val vpnIntent = Intent(this, ClientVpnService::class.java)
+            .putExtra(ClientVpnService.EXTRA_HOST_ADDRESS, pairing.hostAddress)
+            .putExtra(ClientVpnService.EXTRA_PORT, pairing.proxyPort)
+            .putExtra(ClientVpnService.EXTRA_USERNAME, pairing.proxyUsername)
+            .putExtra(ClientVpnService.EXTRA_PASSWORD, pairing.proxyPassword)
+        pendingPairing = null
+        startServiceCompat(vpnIntent)
+    }
+
+    private fun refreshHostQr() {
+        val session = activeHostSession ?: return
         try {
-            val payload = PairingPayload.encode(ssid, passphrase)
+            val payload = PairingPayload.encode(
+                session.ssid,
+                session.p2pPassphrase,
+                session.hostAddress,
+                session.proxyPort,
+                session.proxyUsername,
+                session.proxyPassword
+            )
             qrBitmap = createQrBitmap(payload)
-            statusMessage = "Grup Wi-Fi Direct siap. Minta HP penerima scan QR ini."
         } catch (error: Exception) {
             qrBitmap = null
-            statusMessage = "QR gagal dibuat: " +
-                (error.localizedMessage ?: "kesalahan tidak diketahui.")
+            statusMessage = "QR gagal dibuat: " + (error.localizedMessage ?: "kesalahan")
         }
+    }
+
+    private fun disconnectAll() {
+        stopService(Intent(this, HostRelayService::class.java))
+        stopService(Intent(this, ClientVpnService::class.java))
+        pendingHostSession = null
+        activeHostSession = null
+        pendingPairing = null
+        qrBitmap = null
+        clientStartRequested = false
+        waitingForVpnConsent = false
+        wifiDirect.removeGroup()
+        statusMessage = "Memutuskan relay dan Wi-Fi Direct..."
         render()
     }
 
-    override fun onClientConnected() {
-        qrBitmap = null
-        statusMessage = "Wi-Fi Direct tersambung. Penerusan internet belum aktif pada versi ini."
-        render()
+    private fun startServiceCompat(intent: Intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+    }
+
+    private fun randomToken(length: Int): String {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+        val random = SecureRandom()
+        return buildString(length) {
+            repeat(length) { append(alphabet[random.nextInt(alphabet.length)]) }
+        }
     }
 
     private fun createQrBitmap(value: String): Bitmap {
@@ -317,5 +537,6 @@ class MainActivity : Activity(), WifiDirectController.Listener {
 
     companion object {
         private const val REQUEST_WIFI_PERMISSION = 4101
+        private const val REQUEST_VPN_PERMISSION = 4102
     }
 }

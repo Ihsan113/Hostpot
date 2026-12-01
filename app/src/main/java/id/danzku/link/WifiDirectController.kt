@@ -18,8 +18,8 @@ class WifiDirectController(
 
     interface Listener {
         fun onStatus(message: String)
-        fun onHostCredentials(ssid: String, passphrase: String)
-        fun onClientConnected()
+        fun onHostCredentials(ssid: String, passphrase: String, hostAddress: String)
+        fun onClientConnected(hostAddress: String)
     }
 
     private val manager =
@@ -30,6 +30,7 @@ class WifiDirectController(
 
     private var receiverRegistered = false
     private var lastCredentialFingerprint: String? = null
+    private var lastClientAddress: String? = null
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -85,10 +86,11 @@ class WifiDirectController(
         }
 
         lastCredentialFingerprint = null
+        lastClientAddress = null
         listener.onStatus("Meminta sistem membuat grup Wi-Fi Direct...")
         p2p.createGroup(p2pChannel, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
-                listener.onStatus("Permintaan Host diterima. Menyiapkan kredensial Wi-Fi Direct...")
+                listener.onStatus("Permintaan Host diterima. Menyiapkan grup Wi-Fi Direct...")
                 refreshConnection()
             }
 
@@ -112,9 +114,10 @@ class WifiDirectController(
                 .setPassphrase(passphrase)
                 .build()
 
+            lastClientAddress = null
             p2p.connect(p2pChannel, config, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
-                    listener.onStatus("Permintaan koneksi dikirim. Menunggu Host menerima...")
+                    listener.onStatus("Permintaan koneksi dikirim. Menunggu Host...")
                 }
 
                 override fun onFailure(reason: Int) {
@@ -137,6 +140,7 @@ class WifiDirectController(
         p2p.removeGroup(p2pChannel, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
                 lastCredentialFingerprint = null
+                lastClientAddress = null
                 listener.onStatus("Grup Wi-Fi Direct diputus.")
             }
 
@@ -152,18 +156,25 @@ class WifiDirectController(
 
         p2p.requestConnectionInfo(p2pChannel) { info: WifiP2pInfo? ->
             if (info == null || !info.groupFormed) return@requestConnectionInfo
+            val ownerAddress = info.groupOwnerAddress?.hostAddress
+            if (ownerAddress.isNullOrBlank()) {
+                listener.onStatus("Grup terbentuk, tetapi alamat Host belum tersedia.")
+                return@requestConnectionInfo
+            }
 
             if (info.isGroupOwner) {
-                requestHostCredentials(p2p, p2pChannel)
-            } else {
-                listener.onClientConnected()
+                requestHostCredentials(p2p, p2pChannel, ownerAddress)
+            } else if (lastClientAddress != ownerAddress) {
+                lastClientAddress = ownerAddress
+                listener.onClientConnected(ownerAddress)
             }
         }
     }
 
     private fun requestHostCredentials(
         p2p: WifiP2pManager,
-        p2pChannel: WifiP2pManager.Channel
+        p2pChannel: WifiP2pManager.Channel,
+        hostAddress: String
     ) {
         p2p.requestGroupInfo(p2pChannel) { group: WifiP2pGroup? ->
             if (group == null) {
@@ -178,10 +189,10 @@ class WifiDirectController(
                 return@requestGroupInfo
             }
 
-            val fingerprint = ssid + "|" + passphrase
+            val fingerprint = ssid + "|" + passphrase + "|" + hostAddress
             if (fingerprint != lastCredentialFingerprint) {
                 lastCredentialFingerprint = fingerprint
-                listener.onHostCredentials(ssid, passphrase)
+                listener.onHostCredentials(ssid, passphrase, hostAddress)
             }
         }
     }
