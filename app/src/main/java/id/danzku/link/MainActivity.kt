@@ -305,7 +305,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
             actionRow.addView(hostCard, LinearLayout.LayoutParams(0, -2, 1f).apply {
                 marginEnd = dp(7)
             })
-            actionRow.addView(clientCard, LinearLayout.LayoutParams(0, -1, 1f).apply {
+            actionRow.addView(clientCard, LinearLayout.LayoutParams(0, -2, 1f).apply {
                 marginStart = dp(7)
             })
         } else {
