@@ -929,7 +929,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
     override fun onStatus(message: String) {
         statusMessage = message
         val lower = message.lowercase()
-        val failed = listOf("gagal", "tidak didukung", "tidak tersedia", "tidak valid", "tidak dapat")
+        val failed = listOf("gagal", "tidak didukung", "tidak tersedia", "belum tersedia", "tidak valid", "tidak dapat")
             .any { lower.contains(it) }
 
         if (clientFlowActive && failed && !clientTunnelReady) {
@@ -1216,7 +1216,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
                     val x = w * step / 80f
                     val normalized = x / w
                     val envelope = 0.55f + 0.45f * sin(normalized * Math.PI).toFloat()
-                    val y = yBase + sin(normalized * Math.PI * 4.6 + wave * 0.48).toFloat() *
+                    val y = yBase + sin(normalized.toDouble() * Math.PI * 4.6 + wave * 0.48).toFloat() *
                         amplitude * envelope
                     if (step == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
@@ -1229,7 +1229,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
                 canvas.drawPath(path, wavePaint)
             }
 
-            dotPaint.color = softGreen
+            dotPaint.color = Color.rgb(173, 251, 172)
             canvas.drawCircle(centerX - radius * 1.12f, centerY - radius * 0.32f, 2.5f, dotPaint)
             canvas.drawCircle(centerX + radius * 1.10f, centerY + radius * 0.30f, 2.3f, dotPaint)
         }
