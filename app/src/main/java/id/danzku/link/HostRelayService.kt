@@ -7,13 +7,22 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import hev.socks5.Socks5Service
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class HostRelayService : Service() {
+
+    private val nativeWorker = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val stopRequested = AtomicBoolean(false)
+    private val nativeStopped = AtomicBoolean(true)
 
     override fun onCreate() {
         super.onCreate()
@@ -24,11 +33,19 @@ class HostRelayService : Service() {
         startForegroundCompat()
 
         if (intent == null || intent.action == ACTION_STOP) {
-            stopRelay()
-            stopSelf()
+            stopRequested.set(true)
+            nativeWorker.execute {
+                stopRelayNative()
+                report(false, "Berbagi internet dihentikan.", stopped = true)
+                mainHandler.post {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelfResult(startId)
+                }
+            }
             return START_NOT_STICKY
         }
 
+        stopRequested.set(false)
         val hostAddress = intent.getStringExtra(EXTRA_HOST_ADDRESS).orEmpty()
         val username = intent.getStringExtra(EXTRA_USERNAME).orEmpty()
         val password = intent.getStringExtra(EXTRA_PASSWORD).orEmpty()
@@ -39,52 +56,76 @@ class HostRelayService : Service() {
             !password.matches(Regex("[A-Za-z0-9]{16,48}")) ||
             port !in 1024..65535
         ) {
-            report(false, "Data relay Host tidak valid.")
-            stopSelf()
+            report(false, "Data koneksi tidak valid. Mulai ulang Host.")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelfResult(startId)
             return START_NOT_STICKY
         }
 
-        try {
-            if (Socks5Service.Socks5IsRunning()) Socks5Service.Socks5StopService()
-
-            val config = buildString {
-                appendLine("main:")
-                appendLine("  workers: 2")
-                appendLine("  port: $port")
-                appendLine("  listen-address: '$hostAddress'")
-                appendLine("  listen-ipv6-only: false")
-                appendLine("  domain-address-type: unspec")
-                appendLine("auth:")
-                appendLine("  username: '$username'")
-                appendLine("  password: '$password'")
-                appendLine("misc:")
-                appendLine("  connect-timeout: 10000")
-                appendLine("  tcp-read-write-timeout: 300000")
-                appendLine("  udp-read-write-timeout: 60000")
-                appendLine("  log-level: error")
-            }
-
-            val configFile = File(filesDir, "danzku-socks5-server.yml")
-            configFile.writeText(config, Charsets.UTF_8)
-
-            if (!Socks5Service.Socks5StartService(configFile.absolutePath)) {
-                report(false, "Mesin relay SOCKS5 gagal dijalankan.")
-                stopSelf()
-                return START_NOT_STICKY
-            }
-
-            Thread {
-                val ready = awaitServer(hostAddress, port)
-                if (ready) {
-                    report(true, "Relay Host aktif di $hostAddress:$port.")
-                } else {
-                    report(false, "Relay Host tidak merespons pada port $port.")
-                    stopSelf()
+        nativeWorker.execute {
+            try {
+                if (Socks5Service.Socks5IsRunning()) {
+                    Socks5Service.Socks5StopService()
                 }
-            }.start()
-        } catch (error: Throwable) {
-            report(false, "Gagal menyiapkan relay: " + (error.localizedMessage ?: "kesalahan native"))
-            stopSelf()
+                nativeStopped.set(true)
+                if (stopRequested.get()) return@execute
+
+                val config = buildString {
+                    appendLine("main:")
+                    appendLine("  workers: 2")
+                    appendLine("  port: $port")
+                    appendLine("  listen-address: '$hostAddress'")
+                    appendLine("  listen-ipv6-only: false")
+                    appendLine("  domain-address-type: unspec")
+                    appendLine("auth:")
+                    appendLine("  username: '$username'")
+                    appendLine("  password: '$password'")
+                    appendLine("misc:")
+                    appendLine("  connect-timeout: 10000")
+                    appendLine("  tcp-read-write-timeout: 300000")
+                    appendLine("  udp-read-write-timeout: 60000")
+                    appendLine("  log-level: error")
+                }
+
+                val configFile = File(filesDir, "danzku-socks5-server.yml")
+                configFile.writeText(config, Charsets.UTF_8)
+
+                if (stopRequested.get()) return@execute
+                nativeStopped.set(false)
+                if (!Socks5Service.Socks5StartService(configFile.absolutePath)) {
+                    stopRelayNative()
+                    report(false, "Berbagi internet tidak dapat dimulai. Coba lagi.")
+                    mainHandler.post {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelfResult(startId)
+                    }
+                    return@execute
+                }
+
+                val ready = awaitServer(hostAddress, port)
+                if (stopRequested.get()) {
+                    stopRelayNative()
+                    return@execute
+                }
+
+                if (ready) {
+                    report(true, "Berbagi internet siap.")
+                } else {
+                    stopRelayNative()
+                    report(false, "Berbagi internet tidak merespons. Coba mulai ulang.")
+                    mainHandler.post {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelfResult(startId)
+                    }
+                }
+            } catch (_: Throwable) {
+                stopRelayNative()
+                report(false, "Berbagi internet tidak dapat dimulai. Coba lagi.")
+                mainHandler.post {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelfResult(startId)
+                }
+            }
         }
 
         return START_NOT_STICKY
@@ -92,13 +133,14 @@ class HostRelayService : Service() {
 
     private fun awaitServer(host: String, port: Int): Boolean {
         repeat(40) {
-            if (!Socks5Service.Socks5IsRunning()) return false
+            if (stopRequested.get() || !Socks5Service.Socks5IsRunning()) return false
             try {
                 Socket().use { socket ->
                     socket.connect(InetSocketAddress(host, port), 500)
                 }
                 return true
             } catch (_: Exception) {
+                if (stopRequested.get()) return false
                 Thread.sleep(250)
             }
         }
@@ -114,20 +156,25 @@ class HostRelayService : Service() {
                 (octets[0] == 192 && octets[1] == 168))
     }
 
-    private fun report(ready: Boolean, message: String) {
+    private fun report(ready: Boolean, message: String, stopped: Boolean = false) {
         sendBroadcast(
             Intent(ACTION_STATUS)
                 .setPackage(packageName)
                 .putExtra(EXTRA_READY, ready)
                 .putExtra(EXTRA_MESSAGE, message)
+                .putExtra(EXTRA_STOPPED, stopped)
         )
     }
 
-    private fun stopRelay() {
+    private fun stopRelayNative() {
         try {
-            if (Socks5Service.Socks5IsRunning()) Socks5Service.Socks5StopService()
+            if (Socks5Service.Socks5IsRunning()) {
+                Socks5Service.Socks5StopService()
+            }
         } catch (_: Throwable) {
-            // Native service may not have been loaded or started.
+            // Native shutdown is best-effort; never block the UI thread.
+        } finally {
+            nativeStopped.set(true)
         }
     }
 
@@ -144,8 +191,8 @@ class HostRelayService : Service() {
 
     private fun startForegroundCompat() {
         val notification = Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Danzku Link — Host")
-            .setContentText("Relay Wi-Fi Direct sedang berjalan")
+            .setContentTitle("Danzku Link · Host")
+            .setContentText("Membagikan koneksi internet")
             .setSmallIcon(android.R.drawable.stat_sys_upload_done)
             .setOngoing(true)
             .build()
@@ -162,7 +209,15 @@ class HostRelayService : Service() {
     }
 
     override fun onDestroy() {
-        stopRelay()
+        stopRequested.set(true)
+        if (!nativeStopped.get()) {
+            try {
+                nativeWorker.execute { stopRelayNative() }
+            } catch (_: Exception) {
+                // The process is already shutting down.
+            }
+        }
+        nativeWorker.shutdown()
         super.onDestroy()
     }
 
@@ -177,6 +232,7 @@ class HostRelayService : Service() {
         const val EXTRA_PORT = "proxy_port"
         const val EXTRA_READY = "ready"
         const val EXTRA_MESSAGE = "message"
+        const val EXTRA_STOPPED = "stopped"
         const val DEFAULT_PORT = 10808
 
         private const val CHANNEL_ID = "danzku_host_relay"

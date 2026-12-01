@@ -20,6 +20,7 @@ class WifiDirectController(
         fun onStatus(message: String)
         fun onHostCredentials(ssid: String, passphrase: String, hostAddress: String)
         fun onClientConnected(hostAddress: String)
+        fun onGroupRemovalComplete(success: Boolean)
     }
 
     private val manager =
@@ -39,9 +40,9 @@ class WifiDirectController(
                     val state = intent.getIntExtra(WifiP2pManager.EXTRA_WIFI_STATE, -1)
                     listener.onStatus(
                         if (state == WifiP2pManager.WIFI_P2P_STATE_ENABLED) {
-                            "Wi-Fi Direct aktif. Pilih Host atau Client."
+                            "Siap menghubungkan perangkat."
                         } else {
-                            "Wi-Fi Direct sedang nonaktif. Aktifkan Wi-Fi perangkat."
+                            "Aktifkan Wi-Fi untuk menghubungkan perangkat."
                         }
                     )
                 }
@@ -81,21 +82,21 @@ class WifiDirectController(
         val p2p = manager
         val p2pChannel = channel
         if (p2p == null || p2pChannel == null) {
-            listener.onStatus("Wi-Fi Direct tidak didukung oleh perangkat ini.")
+            listener.onStatus("Perangkat ini tidak mendukung koneksi langsung.")
             return
         }
 
         lastCredentialFingerprint = null
         lastClientAddress = null
-        listener.onStatus("Meminta sistem membuat grup Wi-Fi Direct...")
+        listener.onStatus("Menyiapkan koneksi...")
         p2p.createGroup(p2pChannel, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
-                listener.onStatus("Permintaan Host diterima. Menyiapkan grup Wi-Fi Direct...")
+                listener.onStatus("Menghubungkan perangkat...")
                 refreshConnection()
             }
 
             override fun onFailure(reason: Int) {
-                listener.onStatus("Gagal membuat grup Wi-Fi Direct: " + reasonText(reason))
+                listener.onStatus("Tidak dapat memulai berbagi internet. Coba lagi.")
             }
         })
     }
@@ -104,7 +105,7 @@ class WifiDirectController(
         val p2p = manager
         val p2pChannel = channel
         if (p2p == null || p2pChannel == null) {
-            listener.onStatus("Wi-Fi Direct tidak didukung oleh perangkat ini.")
+            listener.onStatus("Perangkat ini tidak mendukung koneksi langsung.")
             return
         }
 
@@ -117,15 +118,15 @@ class WifiDirectController(
             lastClientAddress = null
             p2p.connect(p2pChannel, config, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
-                    listener.onStatus("Permintaan koneksi dikirim. Menunggu Host...")
+                    listener.onStatus("Permintaan terkirim. Menunggu perangkat Host...")
                 }
 
                 override fun onFailure(reason: Int) {
-                    listener.onStatus("Gagal bergabung ke grup: " + reasonText(reason))
+                    listener.onStatus("Tidak dapat terhubung ke Host. Periksa kode lalu coba lagi.")
                 }
             })
         } catch (error: IllegalArgumentException) {
-            listener.onStatus(error.message ?: "Kredensial Wi-Fi Direct tidak valid.")
+            listener.onStatus("Kode koneksi tidak valid. Pindai ulang.")
         }
     }
 
@@ -133,7 +134,8 @@ class WifiDirectController(
         val p2p = manager
         val p2pChannel = channel
         if (p2p == null || p2pChannel == null) {
-            listener.onStatus("Pengelola Wi-Fi Direct tidak tersedia.")
+            listener.onStatus("Koneksi perangkat tidak tersedia.")
+            listener.onGroupRemovalComplete(false)
             return
         }
 
@@ -141,11 +143,13 @@ class WifiDirectController(
             override fun onSuccess() {
                 lastCredentialFingerprint = null
                 lastClientAddress = null
-                listener.onStatus("Grup Wi-Fi Direct diputus.")
+                listener.onStatus("Koneksi perangkat dihentikan.")
+                listener.onGroupRemovalComplete(true)
             }
 
             override fun onFailure(reason: Int) {
-                listener.onStatus("Tidak dapat memutus grup: " + reasonText(reason))
+                listener.onStatus("Sistem belum dapat memutus koneksi.")
+                listener.onGroupRemovalComplete(false)
             }
         })
     }
@@ -158,7 +162,7 @@ class WifiDirectController(
             if (info == null || !info.groupFormed) return@requestConnectionInfo
             val ownerAddress = info.groupOwnerAddress?.hostAddress
             if (ownerAddress.isNullOrBlank()) {
-                listener.onStatus("Grup terbentuk, tetapi alamat Host belum tersedia.")
+                listener.onStatus("Alamat perangkat belum tersedia. Coba lagi.")
                 return@requestConnectionInfo
             }
 
@@ -178,14 +182,14 @@ class WifiDirectController(
     ) {
         p2p.requestGroupInfo(p2pChannel) { group: WifiP2pGroup? ->
             if (group == null) {
-                listener.onStatus("Grup terbentuk, tetapi detail Wi-Fi Direct belum tersedia.")
+                listener.onStatus("Perangkat belum siap. Coba lagi.")
                 return@requestGroupInfo
             }
 
             val ssid = group.networkName.orEmpty()
             val passphrase = group.passphrase.orEmpty()
             if (ssid.isBlank() || passphrase.length < 8) {
-                listener.onStatus("Sistem belum memberikan kredensial grup. Coba ulangi Host.")
+                listener.onStatus("Kode belum tersedia. Mulai ulang Host.")
                 return@requestGroupInfo
             }
 
@@ -200,9 +204,9 @@ class WifiDirectController(
     override fun onChannelDisconnected() {
         channel = manager?.initialize(context, Looper.getMainLooper(), this)
         if (channel == null) {
-            listener.onStatus("Kanal Wi-Fi Direct terputus. Mulai ulang aplikasi.")
+            listener.onStatus("Koneksi perangkat terputus. Buka ulang aplikasi.")
         } else {
-            listener.onStatus("Kanal Wi-Fi Direct dipulihkan. Coba ulangi koneksi.")
+            listener.onStatus("Koneksi perangkat pulih. Coba lagi.")
         }
     }
 
@@ -211,10 +215,10 @@ class WifiDirectController(
     }
 
     private fun reasonText(reason: Int): String = when (reason) {
-        WifiP2pManager.ERROR -> "kesalahan internal"
-        WifiP2pManager.P2P_UNSUPPORTED -> "Wi-Fi Direct tidak didukung"
-        WifiP2pManager.BUSY -> "Wi-Fi Direct sedang sibuk"
-        WifiP2pManager.NO_SERVICE_REQUESTS -> "tidak ada permintaan layanan"
+        WifiP2pManager.ERROR -> "terjadi kesalahan"
+        WifiP2pManager.P2P_UNSUPPORTED -> "fitur koneksi tidak didukung"
+        WifiP2pManager.BUSY -> "perangkat sedang sibuk"
+        WifiP2pManager.NO_SERVICE_REQUESTS -> "layanan tidak tersedia"
         else -> "kode " + reason
     }
 }

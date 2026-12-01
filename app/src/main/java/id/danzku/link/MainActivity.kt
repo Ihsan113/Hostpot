@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -39,7 +40,6 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.security.SecureRandom
 import kotlin.math.cos
 import kotlin.math.sin
-import kotlin.random.Random
 
 class MainActivity : Activity(), WifiDirectController.Listener {
 
@@ -58,7 +58,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
     private var countdownRunnable: Runnable? = null
 
     private lateinit var wifiDirect: WifiDirectController
-    private var statusMessage = "Wi-Fi Direct siap. Pilih Host atau Client."
+    private var statusMessage = "Siap menghubungkan perangkat."
     private var qrBitmap: Bitmap? = null
     private var pendingHostSession: HostSession? = null
     private var activeHostSession: HostSession? = null
@@ -75,14 +75,27 @@ class MainActivity : Activity(), WifiDirectController.Listener {
     private var clientQrVerified = false
     private var clientErrorMessage: String? = null
     private var serviceReceiverRegistered = false
+    private var qrGenerationToken = 0
+    private var disconnecting = false
+    private var hostStopAcknowledged = false
+    private var clientStopAcknowledged = false
+    private var wifiDisconnectAcknowledged = false
+    private var disconnectWarning = false
 
     private val serviceReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 HostRelayService.ACTION_STATUS -> {
+                    if (disconnecting) {
+                        if (intent.getBooleanExtra(HostRelayService.EXTRA_STOPPED, false)) {
+                            hostStopAcknowledged = true
+                            completeDisconnectIfReady()
+                        }
+                        return
+                    }
                     val ready = intent.getBooleanExtra(HostRelayService.EXTRA_READY, false)
                     val message = intent.getStringExtra(HostRelayService.EXTRA_MESSAGE)
-                        ?: "Status relay Host berubah."
+                        ?: "Status berbagi internet berubah."
 
                     if (ready) {
                         val session = pendingHostSession
@@ -91,7 +104,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
                             pendingHostSession = null
                             hostStarting = false
                             refreshHostQr()
-                            statusMessage = "Relay Host aktif. Arahkan kamera Client ke QR ini."
+                            statusMessage = "Berbagi internet siap. Pindai kode dari perangkat lain."
                         } else {
                             statusMessage = message
                         }
@@ -106,8 +119,15 @@ class MainActivity : Activity(), WifiDirectController.Listener {
                 }
 
                 ClientVpnService.ACTION_STATUS -> {
+                    if (disconnecting) {
+                        if (intent.getBooleanExtra(ClientVpnService.EXTRA_STOPPED, false)) {
+                            clientStopAcknowledged = true
+                            completeDisconnectIfReady()
+                        }
+                        return
+                    }
                     statusMessage = intent.getStringExtra(ClientVpnService.EXTRA_MESSAGE)
-                        ?: "Status tunnel Client berubah."
+                        ?: "Status koneksi berubah."
                     val ready = intent.getBooleanExtra(ClientVpnService.EXTRA_READY, false)
                     clientStartRequested = ready
                     clientTunnelReady = ready
@@ -197,6 +217,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
 
     private fun render() {
         when {
+            disconnecting -> renderDisconnectingScreen()
             activeHostSession != null -> renderHostScreen()
             clientErrorMessage != null -> renderClientErrorScreen()
             clientTunnelReady -> renderConnectedScreen()
@@ -237,7 +258,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         brand.addView(text("DANZKU LINK", 14f, primaryText, true).apply {
             letterSpacing = 0.13f
         })
-        brand.addView(text("WIRELESS INTERNET BRIDGE", 8.5f, secondaryText, true).apply {
+        brand.addView(text("INTERNET ANTARPERANGKAT", 8.5f, secondaryText, true).apply {
             letterSpacing = 0.11f
         }, topMargin(4))
         header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
@@ -247,27 +268,10 @@ class MainActivity : Activity(), WifiDirectController.Listener {
             setBackgroundColor(backgroundColor)
             contentDescription = "Visualisasi gelombang koneksi Danzku Link"
         }
-        visualFrame.addView(NetworkVisualizer(this), FrameLayout.LayoutParams(
+        visualFrame.addView(NetworkVisualizer(this, active = false), FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             dp(174)
         ))
-        val visualTag = TextView(this).apply {
-            text = "VISUALISASI JARINGAN"
-            textSize = 8f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(secondaryText)
-            letterSpacing = 0.04f
-            setPadding(dp(9), dp(6), dp(9), dp(6))
-            background = rounded(Color.rgb(34, 43, 39), 18, borderColor)
-        }
-        visualFrame.addView(visualTag, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.END
-        ).apply {
-            topMargin = dp(4)
-            marginEnd = dp(2)
-        })
         page.addView(visualFrame, bottomMargin(8))
 
         val statusCard = LinearLayout(this).apply {
@@ -279,7 +283,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         val statusIcon = ImageView(this).apply {
             setImageResource(R.drawable.ic_danzku_logo)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "Wi-Fi Direct"
+            contentDescription = "Jaringan perangkat"
         }
         statusCard.addView(statusIcon, LinearLayout.LayoutParams(dp(32), dp(32)).apply {
             marginEnd = dp(12)
@@ -287,30 +291,30 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         val statusCopy = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
-        statusCopy.addView(text("STATUS KONEKSI", 8.5f, accentColor, true))
+        statusCopy.addView(text("STATUS", 8.5f, accentColor, true))
         statusCopy.addView(text(
             statusMessage,
             11.5f,
             primaryText
         ), topMargin(5))
         statusCard.addView(statusCopy, LinearLayout.LayoutParams(0, -2, 1f))
-        statusCard.addView(statusPill("STANDBY", false))
+        statusCard.addView(statusPill("SIAP", false))
         page.addView(statusCard, bottomMargin(19))
 
-        page.addView(text("PILIH PERAN", 9f, accentColor, true).apply {
+        page.addView(text("MULAI KONEKSI", 9f, accentColor, true).apply {
             letterSpacing = 0.04f
         }, bottomMargin(9))
 
         val hostCard = roleCard(
             R.drawable.ic_host,
-            "MODE HOST",
+            "HOST",
             "Bagikan Internet",
-            "Jadikan HP ini sumber koneksi untuk perangkat lain.",
+            "Gunakan perangkat ini untuk berbagi koneksi.",
             "MULAI HOST  →"
         ) {
             withWifiPermission {
                 hostStarting = true
-                statusMessage = "Menyiapkan grup Wi-Fi Direct..."
+                statusMessage = "Menyiapkan koneksi..."
                 render()
                 wifiDirect.createGroup()
             }
@@ -318,9 +322,9 @@ class MainActivity : Activity(), WifiDirectController.Listener {
 
         val clientCard = roleCard(
             R.drawable.ic_client,
-            "MODE CLIENT",
+            "CLIENT",
             "Terima Internet",
-            "Scan QR dari Host untuk menerima koneksi internet.",
+            "Hubungkan perangkat ini ke Host melalui kode QR.",
             "SCAN QR  →"
         ) {
             withWifiPermission { scanPairingQr() }
@@ -346,23 +350,6 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         }
         page.addView(roles, bottomMargin(12))
 
-        val disconnectButton = outlineButton(
-            "Putuskan koneksi",
-            R.drawable.ic_disconnect,
-            enabled = false
-        ) {}
-        disconnectButton.alpha = 0.58f
-        page.addView(disconnectButton, bottomMargin(13))
-
-        page.addView(text(
-            "WI-FI DIRECT  •  SOCKS5  •  VPN TUNNEL\nANDROID 12+  ·  TANPA ROOT",
-            8f,
-            secondaryText,
-            true
-        ).apply {
-            gravity = Gravity.CENTER
-            letterSpacing = 0.07f
-        })
         showPage(page)
     }
 
@@ -414,9 +401,9 @@ class MainActivity : Activity(), WifiDirectController.Listener {
     private fun renderHostStartingScreen() {
         stopHostQrCountdown()
         val page = createPage()
-        page.addView(screenTitle("Menyiapkan Host", "MEMULAI"))
+        page.addView(screenTitle("Menyiapkan berbagi internet", "MEMULAI"))
         page.addView(text(
-            "Sedang menyiapkan koneksi lokal untuk perangkat Client.",
+            "Sedang menyiapkan koneksi untuk perangkat lain.",
             13f,
             secondaryText
         ), bottomMargin(22))
@@ -430,7 +417,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
             gravity = Gravity.CENTER_HORIZONTAL
             bottomMargin = dp(15)
         })
-        card.addView(text("Membuat grup Wi-Fi Direct", 16f, primaryText, true).apply {
+        card.addView(text("Menyiapkan koneksi", 16f, primaryText, true).apply {
             gravity = Gravity.CENTER
         })
         card.addView(text(statusMessage, 12f, secondaryText).apply {
@@ -448,66 +435,88 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         stopHostQrCountdown()
         val page = createPage()
 
-        page.addView(screenTitle("Mode Host", "SIAP AKTIF"))
+        page.addView(screenTitle("Bagikan Internet", "SIAP"))
         page.addView(text(
-            "Relay Host aktif. Arahkan kamera Client ke QR ini.",
+            "Perangkat ini siap berbagi internet. Pindai kode dari perangkat lain.",
             13f,
             secondaryText
-        ), bottomMargin(18))
+        ), bottomMargin(13))
+
+        val networkCard = FrameLayout(this).apply {
+            background = rounded(panelColor, 18, borderColor)
+        }
+        networkCard.addView(NetworkVisualizer(this, active = true), FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(92)
+        ))
+        page.addView(networkCard, bottomMargin(14))
 
         val card = verticalCard().apply {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(17), dp(17), dp(17), dp(16))
         }
-        card.addView(text("KODE PAIRING", 9f, accentColor, true).apply {
+        card.addView(text("HUBUNGKAN PERANGKAT", 9f, accentColor, true).apply {
             letterSpacing = 0.07f
         })
         card.addView(text(
-            "Pindai kode untuk menghubungkan perangkat.",
+            "Pindai kode ini dari perangkat yang ingin terhubung.",
             11.5f,
             secondaryText
         ), topMargin(5))
 
         val qrSize = dp((resources.configuration.screenWidthDp - 90).coerceIn(190, 252))
-        val qrShell = LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(9), dp(9), dp(9), dp(9))
-            background = rounded(Color.WHITE, 15)
-        }
-        val qrImage = ImageView(this).apply {
-            setImageBitmap(qrBitmap)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "QR pairing Danzku Link. Berlaku lima menit."
-        }
-        qrShell.addView(qrImage, LinearLayout.LayoutParams(qrSize, qrSize))
-        card.addView(qrShell, topMargin(15))
+        if (qrBitmap != null) {
+            val qrShell = LinearLayout(this).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(9), dp(9), dp(9), dp(9))
+                background = rounded(Color.WHITE, 15)
+            }
+            val qrImage = ImageView(this).apply {
+                setImageBitmap(qrBitmap)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = "Kode untuk menghubungkan perangkat."
+            }
+            qrShell.addView(qrImage, LinearLayout.LayoutParams(qrSize, qrSize))
+            card.addView(qrShell, topMargin(15))
 
-        hostQrCountdown = TextView(this).apply {
-            textSize = 12f
-            setTextColor(secondaryText)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(14), 0, 0)
+            hostQrCountdown = TextView(this).apply {
+                textSize = 12f
+                setTextColor(secondaryText)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(14), 0, 0)
+            }
+            card.addView(hostQrCountdown)
+        } else {
+            val preparing = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = rounded(raisedPanelColor, 15, borderColor)
+                setPadding(dp(16), dp(25), dp(16), dp(25))
+            }
+            val progress = ProgressBar(this).apply {
+                indeterminateTintList = android.content.res.ColorStateList.valueOf(accentColor)
+            }
+            preparing.addView(progress, LinearLayout.LayoutParams(dp(32), dp(32)))
+            preparing.addView(text("Menyiapkan kode aman…", 11.5f, secondaryText), topMargin(10))
+            card.addView(preparing, topMargin(15))
         }
-        card.addView(hostQrCountdown)
         page.addView(card, bottomMargin(16))
 
-        page.addView(outlineButton("Perbarui Kode QR", R.drawable.ic_refresh, true) {
+        page.addView(outlineButton("Buat Kode Baru", R.drawable.ic_refresh, true) {
             refreshHostQr()
             renderHostScreen()
-        }, bottomMargin(32))
+        }, bottomMargin(16))
 
         page.addView(primaryButton("Akhiri Sesi Host") {
             disconnectAll()
         })
         page.addView(text(
-            "QR BERISI KREDENSIAL SEMENTARA · JANGAN DIBAGIKAN KE ORANG LAIN",
-            8f,
-            secondaryText,
-            true
+            "Bagikan kode ini hanya kepada perangkat tepercaya.",
+            10f,
+            secondaryText
         ).apply {
             gravity = Gravity.CENTER
-            letterSpacing = 0.035f
-        }, topMargin(16))
+        }, topMargin(12))
         showPage(page)
         startHostQrCountdown()
     }
@@ -526,7 +535,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
                     val pairing = try {
                         PairingPayload.decode(barcode.rawValue.orEmpty())
                     } catch (error: IllegalArgumentException) {
-                        clientErrorMessage = error.message ?: "QR pairing tidak valid."
+                        clientErrorMessage = "Kode tidak valid atau sudah kedaluwarsa. Minta kode baru."
                         statusMessage = clientErrorMessage.orEmpty()
                         render()
                         return@addOnSuccessListener
@@ -540,24 +549,23 @@ class MainActivity : Activity(), WifiDirectController.Listener {
                     clientVpnPermissionGranted = false
                     clientQrVerified = true
                     clientErrorMessage = null
-                    statusMessage = "QR berhasil diverifikasi. Menghubungkan ke Host..."
+                    statusMessage = "Kode berhasil dipindai. Menghubungkan perangkat..."
                     render()
                     wifiDirect.joinGroup(pairing.ssid, pairing.p2pPassphrase)
                 }
                 .addOnCanceledListener {
-                    statusMessage = "Pemindaian QR dibatalkan."
+                    statusMessage = "Pemindaian dibatalkan."
                     clientFlowActive = false
                     render()
                 }
                 .addOnFailureListener { error ->
-                    statusMessage = "Pemindai QR gagal: " +
-                        (error.localizedMessage ?: "Google Play services tidak tersedia.")
+                    statusMessage = "Kode tidak dapat dipindai. Periksa koneksi lalu coba lagi."
                     clientErrorMessage = statusMessage
                     clientFlowActive = false
                     render()
                 }
         } catch (_: Exception) {
-            statusMessage = "Google Code Scanner tidak tersedia di perangkat ini."
+            statusMessage = "Pemindai kode tidak tersedia. Coba lagi."
             clientErrorMessage = statusMessage
             render()
         }
@@ -566,36 +574,36 @@ class MainActivity : Activity(), WifiDirectController.Listener {
     private fun renderClientConnectingScreen() {
         stopHostQrCountdown()
         val page = createPage()
-        page.addView(screenTitle("Menghubungkan", "SEDANG PROSES"))
+        page.addView(screenTitle("Menghubungkan perangkat", "MEMPROSES"))
         page.addView(text(
-            "Pastikan perangkat Host tetap berada di dekat perangkat ini.",
+            "Dekatkan kedua perangkat selama proses berlangsung.",
             13f,
             secondaryText
         ), bottomMargin(20))
 
         val stepsCard = verticalCard()
         stepsCard.addView(stepRow(
-            "QR berhasil diverifikasi",
+            "Kode diterima",
             clientQrVerified,
             clientQrVerified
         ), bottomMargin(14))
         stepsCard.addView(stepRow(
-            "Menghubungkan Wi-Fi Direct",
+            "Menghubungkan perangkat",
             clientWifiConnected,
             !clientWifiConnected
         ), bottomMargin(14))
         stepsCard.addView(stepRow(
-            "Meminta izin VPN jika diperlukan",
+            "Mengamankan koneksi",
             clientVpnPermissionGranted,
             clientWifiConnected && !clientVpnPermissionGranted
         ), bottomMargin(14))
         stepsCard.addView(stepRow(
-            "Mengaktifkan VPN tunnel",
+            "Menyiapkan internet",
             clientTunnelReady,
             clientStartRequested && !clientTunnelReady
         ), bottomMargin(14))
         stepsCard.addView(stepRow(
-            "Koneksi siap digunakan",
+            "Siap digunakan",
             clientTunnelReady,
             false
         ))
@@ -611,9 +619,9 @@ class MainActivity : Activity(), WifiDirectController.Listener {
     private fun renderConnectedScreen() {
         stopHostQrCountdown()
         val page = createPage()
-        page.addView(screenTitle("Danzku Link", "TERHUBUNG"))
+        page.addView(screenTitle("Internet tersambung", "TERHUBUNG"))
         page.addView(text(
-            "Terhubung ke Host · Client",
+            "Internet dari perangkat Host siap digunakan.",
             13f,
             secondaryText
         ), bottomMargin(18))
@@ -628,7 +636,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         }
         val wifiTile = iconTile(R.drawable.ic_danzku_logo, dp(43))
         bridgeRow.addView(wifiTile)
-        bridgeRow.addView(BridgeVisualView(this), LinearLayout.LayoutParams(0, dp(56), 1f).apply {
+        bridgeRow.addView(NetworkVisualizer(this, active = true), LinearLayout.LayoutParams(0, dp(76), 1f).apply {
             marginStart = dp(5)
             marginEnd = dp(5)
         })
@@ -636,7 +644,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         bridgeRow.addView(internetTile)
         bridgeCard.addView(bridgeRow)
         bridgeCard.addView(text(
-            "Koneksi aktif melalui Wi-Fi Direct\ndan VPN tunnel.",
+            "Koneksi internet aktif.",
             13f,
             primaryText
         ).apply {
@@ -645,15 +653,15 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         page.addView(bridgeCard, bottomMargin(15))
 
         val checklist = verticalCard()
-        checklist.addView(stepRow("QR berhasil diverifikasi", true, false), bottomMargin(13))
-        checklist.addView(stepRow("Menghubungkan Wi-Fi Direct", true, false), bottomMargin(13))
+        checklist.addView(stepRow("Kode diterima", true, false), bottomMargin(13))
+        checklist.addView(stepRow("Menghubungkan perangkat", true, false), bottomMargin(13))
         checklist.addView(stepRow(
-            if (clientVpnPermissionGranted) "Izin VPN diberikan" else "Izin VPN siap digunakan",
+            "Koneksi diamankan",
             true,
             false
         ), bottomMargin(13))
-        checklist.addView(stepRow("Mengaktifkan VPN tunnel", true, false), bottomMargin(13))
-        checklist.addView(stepRow("Koneksi siap digunakan", true, false))
+        checklist.addView(stepRow("Menyiapkan internet", true, false), bottomMargin(13))
+        checklist.addView(stepRow("Siap digunakan", true, false))
         page.addView(checklist, bottomMargin(19))
 
         page.addView(outlineButton("Putuskan Koneksi", R.drawable.ic_disconnect, true) {
@@ -665,9 +673,9 @@ class MainActivity : Activity(), WifiDirectController.Listener {
     private fun renderClientErrorScreen() {
         stopHostQrCountdown()
         val page = createPage()
-        page.addView(screenTitle("Koneksi belum berhasil", "PERLU TINDAKAN"))
+        page.addView(screenTitle("Tidak dapat terhubung", "COBA LAGI"))
         page.addView(text(
-            "Periksa pesan berikut, lalu coba sambungkan kembali.",
+            "Periksa kedua perangkat, lalu coba kembali.",
             13f,
             secondaryText
         ), bottomMargin(18))
@@ -684,7 +692,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         errorCard.addView(errorMark, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
             bottomMargin = dp(12)
         })
-        errorCard.addView(text("Tidak dapat melanjutkan koneksi", 15f, primaryText, true))
+        errorCard.addView(text("Koneksi belum berhasil", 15f, primaryText, true))
         errorCard.addView(text(clientErrorMessage ?: statusMessage, 12f, secondaryText), topMargin(6))
         page.addView(errorCard, bottomMargin(17))
 
@@ -694,7 +702,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         }, bottomMargin(10))
         page.addView(outlineButton("Kembali ke Beranda", null, true) {
             clearClientState()
-            statusMessage = "Wi-Fi Direct siap. Pilih Host atau Client."
+            statusMessage = "Siap menghubungkan perangkat."
             render()
         })
         showPage(page)
@@ -920,13 +928,14 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         if (granted) {
             action?.invoke()
         } else {
-            statusMessage = "Izin perangkat sekitar diperlukan untuk Wi-Fi Direct."
+            statusMessage = "Izinkan akses perangkat sekitar untuk melanjutkan."
             clientErrorMessage = if (clientFlowActive) statusMessage else null
             render()
         }
     }
 
     override fun onStatus(message: String) {
+        if (disconnecting) return
         statusMessage = message
         val lower = message.lowercase()
         val failed = listOf("gagal", "tidak didukung", "tidak tersedia", "belum tersedia", "tidak valid", "tidak dapat", "nonaktif", "terputus")
@@ -957,7 +966,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         activeHostSession = null
         qrBitmap = null
         hostStarting = true
-        statusMessage = "Grup Wi-Fi Direct siap. Menyalakan relay internet Host..."
+        statusMessage = "Menyiapkan berbagi internet..."
         render()
 
         val relayIntent = Intent(this, HostRelayService::class.java)
@@ -968,17 +977,24 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         startServiceCompat(relayIntent)
     }
 
+    override fun onGroupRemovalComplete(success: Boolean) {
+        if (!disconnecting) return
+        wifiDisconnectAcknowledged = true
+        if (!success) disconnectWarning = true
+        completeDisconnectIfReady()
+    }
+
     override fun onClientConnected(hostAddress: String) {
         if (clientStartRequested || waitingForVpnConsent) return
         val pairing = pendingPairing
         if (pairing == null) {
-            clientErrorMessage = "Wi-Fi Direct tersambung, tetapi data pairing tidak tersedia. Scan QR ulang."
+            clientErrorMessage = "Data koneksi tidak tersedia. Pindai kode Host sekali lagi."
             clientFlowActive = false
             render()
             return
         }
         if (hostAddress != pairing.hostAddress) {
-            clientErrorMessage = "Alamat Host tidak cocok dengan QR. Koneksi ditolak."
+            clientErrorMessage = "Perangkat tidak cocok dengan kode ini. Pindai kode Host yang benar."
             clientFlowActive = false
             pendingPairing = null
             wifiDirect.removeGroup()
@@ -990,7 +1006,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         val prepareIntent = VpnService.prepare(this)
         if (prepareIntent != null) {
             waitingForVpnConsent = true
-            statusMessage = "Wi-Fi Direct tersambung. Izinkan VPN untuk meneruskan internet."
+            statusMessage = "Izinkan koneksi agar internet dapat diteruskan."
             render()
             startActivityForResult(prepareIntent, REQUEST_VPN_PERMISSION)
         } else {
@@ -1011,7 +1027,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
             clientStartRequested = false
             clientTunnelReady = false
             clientFlowActive = false
-            clientErrorMessage = "Izin VPN tidak diberikan. Internet belum diteruskan."
+            clientErrorMessage = "Izin koneksi tidak diberikan. Internet belum dapat diteruskan."
             statusMessage = clientErrorMessage.orEmpty()
             render()
         }
@@ -1022,7 +1038,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         if (clientStartRequested) return
         clientStartRequested = true
         clientFlowActive = true
-        statusMessage = "Mengaktifkan VPN tunnel menuju Host..."
+        statusMessage = "Mengamankan koneksi internet..."
         render()
 
         val vpnIntent = Intent(this, ClientVpnService::class.java)
@@ -1036,8 +1052,8 @@ class MainActivity : Activity(), WifiDirectController.Listener {
 
     private fun refreshHostQr() {
         val session = activeHostSession ?: return
-        try {
-            val payload = PairingPayload.encode(
+        val payload = try {
+            PairingPayload.encode(
                 session.ssid,
                 session.p2pPassphrase,
                 session.hostAddress,
@@ -1045,12 +1061,43 @@ class MainActivity : Activity(), WifiDirectController.Listener {
                 session.proxyUsername,
                 session.proxyPassword
             )
-            qrBitmap = createQrBitmap(payload)
-            hostQrExpiryAtMillis = System.currentTimeMillis() + 5 * 60 * 1000L
-        } catch (error: Exception) {
-            qrBitmap = null
-            statusMessage = "QR gagal dibuat: " + (error.localizedMessage ?: "kesalahan")
+        } catch (_: Exception) {
+            statusMessage = "Kode tidak dapat dibuat. Coba lagi."
+            render()
+            return
         }
+
+        stopHostQrCountdown()
+        qrBitmap?.recycle()
+        qrBitmap = null
+        val token = ++qrGenerationToken
+
+        Thread({
+            val generated = try {
+                createQrBitmap(payload)
+            } catch (_: Exception) {
+                null
+            }
+            mainHandler.post {
+                if (token != qrGenerationToken || isFinishing || isDestroyed ||
+                    activeHostSession != session
+                ) {
+                    generated?.recycle()
+                    return@post
+                }
+
+                if (generated == null) {
+                    statusMessage = "Kode tidak dapat dibuat. Coba lagi."
+                    render()
+                    return@post
+                }
+
+                qrBitmap = generated
+                hostQrExpiryAtMillis = System.currentTimeMillis() + 5 * 60 * 1000L
+                statusMessage = "Kode siap dipindai."
+                renderHostScreen()
+            }
+        }, "Danzku-QR").start()
     }
 
     private fun startHostQrCountdown() {
@@ -1064,11 +1111,12 @@ class MainActivity : Activity(), WifiDirectController.Listener {
                 label.text = if (remaining > 0L) {
                     "Berlaku 5 menit  ·  Sisa %02d:%02d".format(minutes, seconds)
                 } else {
-                    "QR kedaluwarsa  ·  Perbarui kode untuk melanjutkan"
+                    "Kode kedaluwarsa. Buat kode baru."
                 }
                 if (remaining > 0L) mainHandler.postDelayed(this, 1_000L)
             }
         }
+        if (qrBitmap == null) return
         countdownRunnable = task
         task.run()
     }
@@ -1092,16 +1140,86 @@ class MainActivity : Activity(), WifiDirectController.Listener {
     }
 
     private fun disconnectAll() {
+        if (disconnecting) return
+
         stopHostQrCountdown()
-        stopService(Intent(this, HostRelayService::class.java))
-        stopService(Intent(this, ClientVpnService::class.java))
+        qrGenerationToken++
+        disconnecting = true
+        hostStopAcknowledged = false
+        clientStopAcknowledged = false
+        wifiDisconnectAcknowledged = false
+        disconnectWarning = false
+
         pendingHostSession = null
         activeHostSession = null
+        qrBitmap?.recycle()
         qrBitmap = null
         hostStarting = false
         clearClientState()
-        wifiDirect.removeGroup()
-        statusMessage = "Koneksi diputus. Pilih Host atau Client untuk memulai lagi."
+        render()
+
+        try {
+            startServiceCompat(Intent(this, HostRelayService::class.java).setAction(HostRelayService.ACTION_STOP))
+        } catch (_: Exception) {
+            hostStopAcknowledged = true
+            disconnectWarning = true
+        }
+        try {
+            startServiceCompat(Intent(this, ClientVpnService::class.java).setAction(ClientVpnService.ACTION_STOP))
+        } catch (_: Exception) {
+            clientStopAcknowledged = true
+            disconnectWarning = true
+        }
+
+        try {
+            wifiDirect.removeGroup()
+        } catch (_: Exception) {
+            wifiDisconnectAcknowledged = true
+            disconnectWarning = true
+        }
+        completeDisconnectIfReady()
+    }
+
+    private fun renderDisconnectingScreen() {
+        val page = createPage()
+        page.addView(screenTitle("Memutuskan koneksi", "TUNGGU"))
+
+        val card = verticalCard().apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(22), dp(28), dp(22), dp(28))
+        }
+        val progress = ProgressBar(this).apply {
+            isIndeterminate = true
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(accentColor)
+        }
+        card.addView(progress, LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+            bottomMargin = dp(16)
+        })
+        card.addView(text("Mengakhiri sesi dengan aman", 16f, primaryText, true).apply {
+            gravity = Gravity.CENTER
+        })
+        card.addView(text(
+            "Koneksi akan ditutup sebelum Anda kembali ke beranda.",
+            12f,
+            secondaryText
+        ).apply {
+            gravity = Gravity.CENTER
+        }, topMargin(7))
+        page.addView(card, bottomMargin(16))
+        showPage(page)
+    }
+
+    private fun completeDisconnectIfReady() {
+        if (!disconnecting || !hostStopAcknowledged || !clientStopAcknowledged ||
+            !wifiDisconnectAcknowledged
+        ) return
+
+        disconnecting = false
+        statusMessage = if (disconnectWarning) {
+            "Sesi diakhiri. Periksa Wi-Fi perangkat jika koneksi masih aktif."
+        } else {
+            "Koneksi terputus. Anda siap untuk memulai lagi."
+        }
         render()
     }
 
@@ -1136,158 +1254,146 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         return Bitmap.createBitmap(pixels, matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
     }
 
-    private class NetworkVisualizer(context: Context) : View(context) {
-        private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1.3f
-        }
-        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val orbitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1f
-        }
-        private val particles = List(115) {
-            val random = Random(it * 41 + 7)
-            Particle(
-                (random.nextFloat() * 2f - 1f),
-                (random.nextFloat() * 2f - 1f),
-                0.7f + random.nextFloat() * 1.5f
-            )
-        }
-
-        private data class Particle(val x: Float, val y: Float, val radius: Float)
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val w = width.toFloat()
-            val h = height.toFloat()
-            if (w <= 0f || h <= 0f) return
-            val centerX = w * 0.52f
-            val centerY = h * 0.52f
-            val radius = h * 0.31f
-
-            orbitPaint.color = Color.argb(95, 112, 245, 151)
-            canvas.drawOval(
-                RectF(centerX - radius * 1.45f, centerY - radius * 0.50f,
-                    centerX + radius * 1.45f, centerY + radius * 0.50f),
-                orbitPaint
-            )
-            canvas.save()
-            canvas.rotate(-25f, centerX, centerY)
-            canvas.drawOval(
-                RectF(centerX - radius * 1.50f, centerY - radius * 0.53f,
-                    centerX + radius * 1.50f, centerY + radius * 0.53f),
-                orbitPaint
-            )
-            canvas.restore()
-
-            orbitPaint.color = Color.argb(95, 157, 255, 191)
-            canvas.drawCircle(centerX, centerY, radius * 0.92f, orbitPaint)
-            canvas.drawOval(
-                RectF(centerX - radius * 0.36f, centerY - radius,
-                    centerX + radius * 0.36f, centerY + radius),
-                orbitPaint
-            )
-            canvas.drawOval(
-                RectF(centerX - radius * 0.77f, centerY - radius * 0.55f,
-                    centerX + radius * 0.77f, centerY + radius * 0.55f),
-                orbitPaint
-            )
-
-            particles.forEachIndexed { index, particle ->
-                val px = centerX + particle.x * radius * 0.94f
-                val py = centerY + particle.y * radius * 0.94f
-                val depth = (1f - (particle.x * particle.x + particle.y * particle.y) * 0.35f)
-                    .coerceIn(0.35f, 1f)
-                dotPaint.color = Color.argb(
-                    (75 + depth * 150).toInt().coerceIn(0, 255),
-                    if (index % 3 == 0) 150 else 117,
-                    249,
-                    if (index % 4 == 0) 125 else 172
-                )
-                canvas.drawCircle(px, py, particle.radius * depth, dotPaint)
-            }
-
-            for (wave in 0..5) {
-                val path = Path()
-                val yBase = centerY + (wave - 2.5f) * (h * 0.032f)
-                val amplitude = h * (0.045f + wave * 0.002f)
-                for (step in 0..80) {
-                    val x = w * step / 80f
-                    val normalized = x / w
-                    val envelope = 0.55f + 0.45f * sin(normalized * Math.PI).toFloat()
-                    val y = yBase + sin(normalized.toDouble() * Math.PI * 4.6 + wave * 0.48).toFloat() *
-                        amplitude * envelope
-                    if (step == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                }
-                wavePaint.color = when (wave % 3) {
-                    0 -> Color.argb(185, 128, 235, 90)
-                    1 -> Color.argb(135, 153, 248, 145)
-                    else -> Color.argb(120, 92, 222, 185)
-                }
-                wavePaint.strokeWidth = if (wave == 2 || wave == 3) 1.7f else 1f
-                canvas.drawPath(path, wavePaint)
-            }
-
-            dotPaint.color = Color.rgb(173, 251, 172)
-            canvas.drawCircle(centerX - radius * 1.12f, centerY - radius * 0.32f, 2.5f, dotPaint)
-            canvas.drawCircle(centerX + radius * 1.10f, centerY + radius * 0.30f, 2.3f, dotPaint)
-        }
-    }
-
-    private class BridgeVisualView(context: Context) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private class NetworkVisualizer(
+        context: Context,
+        private val active: Boolean
+    ) : View(context) {
+        private val density = resources.displayMetrics.density
+        private val routePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
+            strokeWidth = 1.15f * density
         }
+        private val pulsePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.1f * density
+        }
+        private val nodePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val curve = Path()
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val w = width.toFloat()
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
-            val left = w * 0.08f
-            val right = w * 0.92f
-            val deckY = h * 0.67f
-            val towerTop = h * 0.16f
-            val towerLeft = w * 0.34f
-            val towerRight = w * 0.68f
 
-            paint.color = Color.argb(145, 153, 244, 125)
-            paint.strokeWidth = 1.3f
-            canvas.drawLine(left, deckY, right, deckY, paint)
+            val time = SystemClock.uptimeMillis() / 1000f
+            val cx = w * 0.5f
+            val cy = h * 0.52f
+            val left = w * 0.075f
+            val right = w * 0.925f
+            val intensity = if (active) 1f else 0.58f
 
-            paint.strokeWidth = 1.8f
-            canvas.drawLine(towerLeft, towerTop, towerLeft, deckY, paint)
-            canvas.drawLine(towerRight, towerTop, towerRight, deckY, paint)
-            canvas.drawLine(towerLeft - w * 0.055f, deckY, towerLeft + w * 0.055f, deckY, paint)
-            canvas.drawLine(towerRight - w * 0.055f, deckY, towerRight + w * 0.055f, deckY, paint)
-
-            val cable = Path().apply {
-                moveTo(left, deckY)
-                cubicTo(w * 0.22f, h * 0.25f, towerLeft - w * 0.10f, h * 0.23f, towerLeft, towerTop)
-                cubicTo(w * 0.47f, h * 0.26f, w * 0.54f, h * 0.26f, towerRight, towerTop)
-                cubicTo(towerRight + w * 0.10f, h * 0.23f, w * 0.78f, h * 0.25f, right, deckY)
-            }
-            canvas.drawPath(cable, paint)
-
-            paint.strokeWidth = 1f
-            for (i in 0..4) {
-                val ratio = i / 4f
-                val x = left + (towerLeft - left) * ratio
-                val cableY = deckY - (deckY - towerTop) * (1f - ratio) * (1f - ratio)
-                canvas.drawLine(x, cableY, x, deckY, paint)
-                val x2 = towerRight + (right - towerRight) * ratio
-                val cableY2 = deckY - (deckY - towerTop) * ratio * ratio
-                canvas.drawLine(x2, cableY2, x2, deckY, paint)
+            for (lane in -1..1) {
+                val offset = lane * h * 0.22f
+                curve.reset()
+                curve.moveTo(left, cy)
+                curve.cubicTo(w * 0.30f, cy - offset, w * 0.70f, cy + offset, right, cy)
+                routePaint.color = Color.argb(
+                    (if (lane == 0) 135f else 62f).toInt(),
+                    126, 231, 113
+                )
+                routePaint.strokeWidth = (if (lane == 0) 1.8f else 1.0f) * density
+                canvas.drawPath(curve, routePaint)
             }
 
-            paint.style = Paint.Style.FILL
-            paint.color = Color.rgb(173, 251, 172)
-            canvas.drawCircle(left, deckY, 2.2f, paint)
-            canvas.drawCircle(right, deckY, 2.2f, paint)
-            paint.style = Paint.Style.STROKE
+            for (ring in 0..2) {
+                val phase = (time * 0.34f + ring / 3f) % 1f
+                val radius = (10f + phase * 30f) * density
+                pulsePaint.color = Color.argb(
+                    ((1f - phase) * 78f * intensity).toInt().coerceIn(0, 255),
+                    139, 244, 145
+                )
+                canvas.drawCircle(cx, cy, radius, pulsePaint)
+            }
+
+            for (index in 0 until 8) {
+                val progress = (time * (if (active) 0.23f else 0.12f) + index / 8f) % 1f
+                val t = if (index % 2 == 0) progress else 1f - progress
+                val point = pointOnCurve(
+                    t, left, cy, w * 0.30f, cy - h * 0.17f,
+                    w * 0.70f, cy + h * 0.17f, right, cy
+                )
+                val radius = (1.5f + (index % 3) * 0.55f) * density
+                nodePaint.color = if (index % 3 == 0) {
+                    Color.argb((230 * intensity).toInt(), 151, 249, 220)
+                } else {
+                    Color.argb((205 * intensity).toInt(), 158, 245, 126)
+                }
+                canvas.drawCircle(point.first, point.second, radius, nodePaint)
+                if (index % 2 == 0) {
+                    pulsePaint.color = Color.argb((52 * intensity).toInt(), 145, 242, 150)
+                    canvas.drawCircle(point.first, point.second, radius * 2.7f, pulsePaint)
+                }
+            }
+
+            for (x in floatArrayOf(left, right)) {
+                pulsePaint.color = Color.argb((105 * intensity).toInt(), 146, 244, 136)
+                canvas.drawCircle(x, cy, 6.5f * density, pulsePaint)
+                nodePaint.color = Color.rgb(173, 251, 172)
+                canvas.drawCircle(x, cy, 2.6f * density, nodePaint)
+            }
+
+            val hubRadius = 13f * density
+            fillPaint.color = Color.rgb(126, 226, 83)
+            canvas.drawCircle(cx, cy, hubRadius, fillPaint)
+            fillPaint.color = Color.rgb(16, 30, 21)
+            canvas.drawCircle(cx, cy, hubRadius * 0.78f, fillPaint)
+
+            routePaint.color = Color.rgb(173, 251, 172)
+            routePaint.strokeWidth = 1.35f * density
+            val arcOne = RectF(
+                cx - 6.6f * density, cy - 5.8f * density,
+                cx + 6.6f * density, cy + 7.4f * density
+            )
+            val arcTwo = RectF(
+                cx - 4.2f * density, cy - 2.5f * density,
+                cx + 4.2f * density, cy + 5.8f * density
+            )
+            canvas.drawArc(arcOne, 222f, 96f, false, routePaint)
+            canvas.drawArc(arcTwo, 222f, 96f, false, routePaint)
+            nodePaint.color = Color.rgb(173, 251, 172)
+            canvas.drawCircle(cx, cy + 4.4f * density, 1.25f * density, nodePaint)
+
+            val satellites = arrayOf(
+                Pair(w * 0.23f, h * 0.20f),
+                Pair(w * 0.77f, h * 0.80f),
+                Pair(w * 0.34f, h * 0.84f),
+                Pair(w * 0.67f, h * 0.16f)
+            )
+            satellites.forEachIndexed { index, point ->
+                val breathe = 0.65f + 0.35f * sin(time * 1.7f + index).toFloat()
+                nodePaint.color = Color.argb(
+                    (90f * intensity * breathe).toInt(),
+                    149, 239, 173
+                )
+                canvas.drawCircle(point.first, point.second, (1.2f + breathe) * density, nodePaint)
+            }
+
+            if (isAttachedToWindow && visibility == VISIBLE) {
+                postInvalidateOnAnimation()
+            }
+        }
+
+        private fun pointOnCurve(
+            t: Float,
+            x0: Float, y0: Float,
+            x1: Float, y1: Float,
+            x2: Float, y2: Float,
+            x3: Float, y3: Float
+        ): Pair<Float, Float> {
+            val u = 1f - t
+            val uu = u * u
+            val tt = t * t
+            val x = uu * u * x0 + 3f * uu * t * x1 + 3f * u * tt * x2 + tt * t * x3
+            val y = uu * u * y0 + 3f * uu * t * y1 + 3f * u * tt * y2 + tt * t * y3
+            return Pair(x, y)
         }
     }
 

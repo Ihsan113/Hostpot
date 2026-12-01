@@ -3,17 +3,25 @@ package id.danzku.link
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.net.VpnService
-import android.os.Build
-import android.os.IBinder
-import android.os.ParcelFileDescriptor
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.VpnService
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.ParcelFileDescriptor
 import hev.htproxy.TProxyService
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ClientVpnService : VpnService() {
 
+    private val nativeWorker = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val stopRequested = AtomicBoolean(false)
+    private val nativeStopped = AtomicBoolean(true)
     private var tunnelFd: ParcelFileDescriptor? = null
 
     override fun onCreate() {
@@ -25,11 +33,11 @@ class ClientVpnService : VpnService() {
         startForegroundCompat()
 
         if (intent == null || intent.action == ACTION_STOP) {
-            stopTunnel()
-            stopSelf()
+            requestStop(startId)
             return START_NOT_STICKY
         }
 
+        stopRequested.set(false)
         val hostAddress = intent.getStringExtra(EXTRA_HOST_ADDRESS).orEmpty()
         val port = intent.getIntExtra(EXTRA_PORT, -1)
         val username = intent.getStringExtra(EXTRA_USERNAME).orEmpty()
@@ -40,15 +48,13 @@ class ClientVpnService : VpnService() {
             !username.matches(Regex("[A-Za-z0-9]{8,32}")) ||
             !password.matches(Regex("[A-Za-z0-9]{16,48}"))
         ) {
-            report(false, "Konfigurasi Client tidak valid.")
-            stopSelf()
+            report(false, "Data koneksi tidak valid. Pindai kode Host sekali lagi.")
+            finishStart(startId)
             return START_NOT_STICKY
         }
 
         try {
-            if (TProxyService.TProxyIsRunning()) TProxyService.TProxyStopService()
-            tunnelFd?.close()
-            tunnelFd = null
+            closeTunnelFd()
 
             val builder = Builder()
                 .setSession("Danzku Link")
@@ -64,8 +70,8 @@ class ClientVpnService : VpnService() {
 
             val pfd = builder.establish()
             if (pfd == null) {
-                report(false, "Android tidak mengizinkan pembuatan VPN lokal.")
-                stopSelf()
+                report(false, "Android tidak dapat mengaktifkan koneksi ini.")
+                finishStart(startId)
                 return START_NOT_STICKY
             }
             tunnelFd = pfd
@@ -98,41 +104,100 @@ class ClientVpnService : VpnService() {
             val configFile = File(filesDir, "danzku-socks5-tunnel.yml")
             configFile.writeText(config, Charsets.UTF_8)
 
-            if (!TProxyService.TProxyStartService(configFile.absolutePath, pfd.fd)) {
-                report(false, "Mesin VPN tunnel gagal dijalankan.")
-                stopTunnel()
-                stopSelf()
-                return START_NOT_STICKY
-            }
+            nativeWorker.execute {
+                try {
+                    if (stopRequested.get()) return@execute
+                    if (TProxyService.TProxyIsRunning()) {
+                        TProxyService.TProxyStopService()
+                    }
+                    nativeStopped.set(true)
+                    if (stopRequested.get()) return@execute
 
-            report(
-                true,
-                "Tunnel VPN aktif. Uji akses internet; kompatibilitas jaringan masih perlu pengujian perangkat."
-            )
-        } catch (error: Throwable) {
-            report(false, "Gagal menyalakan VPN tunnel: " + (error.localizedMessage ?: "kesalahan native"))
-            stopTunnel()
-            stopSelf()
+                    nativeStopped.set(false)
+                    val started = TProxyService.TProxyStartService(configFile.absolutePath, pfd.fd)
+                    if (!started) {
+                        stopTunnelNative()
+                        mainHandler.post {
+                            closeTunnelFd()
+                            report(false, "Koneksi internet tidak dapat diaktifkan. Coba lagi.")
+                            finishStart(startId)
+                        }
+                        return@execute
+                    }
+
+                    if (stopRequested.get()) {
+                        stopTunnelNative()
+                        return@execute
+                    }
+
+                    mainHandler.post {
+                        if (!stopRequested.get()) {
+                            report(true, "Internet siap digunakan.")
+                        }
+                    }
+                } catch (_: Throwable) {
+                    stopTunnelNative()
+                    mainHandler.post {
+                        closeTunnelFd()
+                        report(false, "Koneksi internet tidak dapat diaktifkan. Coba lagi.")
+                        finishStart(startId)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            closeTunnelFd()
+            report(false, "Koneksi internet tidak dapat disiapkan. Coba lagi.")
+            finishStart(startId)
         }
 
         return START_NOT_STICKY
     }
 
-    private fun report(ready: Boolean, message: String) {
+    private fun requestStop(startId: Int?) {
+        stopRequested.set(true)
+        nativeWorker.execute {
+            stopTunnelNative()
+            mainHandler.post {
+                closeTunnelFd()
+                report(false, "Koneksi internet dihentikan.", stopped = true)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                if (startId != null) {
+                    stopSelfResult(startId)
+                } else {
+                    stopSelf()
+                }
+            }
+        }
+    }
+
+    private fun finishStart(startId: Int) {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelfResult(startId)
+    }
+
+    private fun report(ready: Boolean, message: String, stopped: Boolean = false) {
         sendBroadcast(
             Intent(ACTION_STATUS)
                 .setPackage(packageName)
                 .putExtra(EXTRA_READY, ready)
                 .putExtra(EXTRA_MESSAGE, message)
+                .putExtra(EXTRA_STOPPED, stopped)
         )
     }
 
-    private fun stopTunnel() {
+    private fun stopTunnelNative() {
         try {
-            if (TProxyService.TProxyIsRunning()) TProxyService.TProxyStopService()
+            if (TProxyService.TProxyIsRunning()) {
+                TProxyService.TProxyStopService()
+            }
         } catch (_: Throwable) {
-            // Native tunnel may not have been loaded.
+            // Native shutdown is best-effort; never block the UI thread.
+        } finally {
+            nativeStopped.set(true)
         }
+    }
+
+    private fun closeTunnelFd() {
         try {
             tunnelFd?.close()
         } catch (_: Exception) {
@@ -153,8 +218,8 @@ class ClientVpnService : VpnService() {
 
     private fun startForegroundCompat() {
         val notification = Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Danzku Link — Client")
-            .setContentText("Tunnel internet melalui Wi-Fi Direct")
+            .setContentTitle("Danzku Link · Client")
+            .setContentText("Menerima koneksi internet")
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setOngoing(true)
             .build()
@@ -171,16 +236,29 @@ class ClientVpnService : VpnService() {
     }
 
     override fun onRevoke() {
-        stopTunnel()
-        stopSelf()
+        requestStop(null)
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        stopTunnel()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopRequested.set(true)
+        if (!nativeStopped.get()) {
+            try {
+                nativeWorker.execute {
+                    stopTunnelNative()
+                    closeTunnelFd()
+                }
+            } catch (_: Exception) {
+                // The process is already shutting down.
+            }
+        } else {
+            closeTunnelFd()
+        }
+        nativeWorker.shutdown()
         super.onDestroy()
     }
+
+    override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
         const val ACTION_STATUS = "id.danzku.link.CLIENT_TUNNEL_STATUS"
@@ -191,6 +269,7 @@ class ClientVpnService : VpnService() {
         const val EXTRA_PORT = "proxy_port"
         const val EXTRA_READY = "ready"
         const val EXTRA_MESSAGE = "message"
+        const val EXTRA_STOPPED = "stopped"
 
         private const val CHANNEL_ID = "danzku_client_tunnel"
         private const val NOTIFICATION_ID = 2102
