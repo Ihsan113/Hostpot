@@ -155,6 +155,11 @@ class ClientVpnService : VpnService() {
 
     private fun requestStop(startId: Int?) {
         stopRequested.set(true)
+
+        // Close the TUN descriptor immediately so Android drops the VPN route
+        // before native worker shutdown completes.
+        closeTunnelFd()
+
         nativeWorker.execute {
             stopTunnelNative()
             mainHandler.post {

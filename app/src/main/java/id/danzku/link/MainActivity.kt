@@ -21,6 +21,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -30,6 +33,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -38,7 +42,6 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.security.SecureRandom
-import kotlin.math.cos
 import kotlin.math.sin
 
 class MainActivity : Activity(), WifiDirectController.Listener {
@@ -76,23 +79,13 @@ class MainActivity : Activity(), WifiDirectController.Listener {
     private var clientErrorMessage: String? = null
     private var serviceReceiverRegistered = false
     private var qrGenerationToken = 0
-    private var disconnecting = false
-    private var hostStopAcknowledged = false
-    private var clientStopAcknowledged = false
-    private var wifiDisconnectAcknowledged = false
-    private var disconnectWarning = false
+    private var closingApp = false
 
     private val serviceReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 HostRelayService.ACTION_STATUS -> {
-                    if (disconnecting) {
-                        if (intent.getBooleanExtra(HostRelayService.EXTRA_STOPPED, false)) {
-                            hostStopAcknowledged = true
-                            completeDisconnectIfReady()
-                        }
-                        return
-                    }
+                    if (closingApp) return
                     val ready = intent.getBooleanExtra(HostRelayService.EXTRA_READY, false)
                     val message = intent.getStringExtra(HostRelayService.EXTRA_MESSAGE)
                         ?: "Status berbagi internet berubah."
@@ -119,13 +112,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
                 }
 
                 ClientVpnService.ACTION_STATUS -> {
-                    if (disconnecting) {
-                        if (intent.getBooleanExtra(ClientVpnService.EXTRA_STOPPED, false)) {
-                            clientStopAcknowledged = true
-                            completeDisconnectIfReady()
-                        }
-                        return
-                    }
+                    if (closingApp) return
                     statusMessage = intent.getStringExtra(ClientVpnService.EXTRA_MESSAGE)
                         ?: "Status koneksi berubah."
                     val ready = intent.getBooleanExtra(ClientVpnService.EXTRA_READY, false)
@@ -217,7 +204,6 @@ class MainActivity : Activity(), WifiDirectController.Listener {
 
     private fun render() {
         when {
-            disconnecting -> renderDisconnectingScreen()
             activeHostSession != null -> renderHostScreen()
             clientErrorMessage != null -> renderClientErrorScreen()
             clientTunnelReady -> renderConnectedScreen()
@@ -268,7 +254,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
             setBackgroundColor(backgroundColor)
             contentDescription = "Visualisasi gelombang koneksi Danzku Link"
         }
-        visualFrame.addView(NetworkVisualizer(this, active = false), FrameLayout.LayoutParams(
+        visualFrame.addView(NetworkVisualizer(this, active = false, showDevices = true), FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             dp(174)
         ))
@@ -350,6 +336,24 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         }
         page.addView(roles, bottomMargin(12))
 
+        val signature = TextView(this).apply {
+            text = SpannableString("Powered by DanzKu").also { value ->
+                value.setSpan(
+                    ForegroundColorSpan(accentColor),
+                    "Powered by ".length,
+                    value.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+            textSize = 9f
+            setTextColor(secondaryText)
+            gravity = Gravity.CENTER
+            letterSpacing = 0.035f
+            includeFontPadding = false
+            contentDescription = "Powered by DanzKu"
+        }
+        page.addView(signature, topMargin(18))
+
         showPage(page)
     }
 
@@ -425,7 +429,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         }, topMargin(7))
         page.addView(card, bottomMargin(17))
         page.addView(outlineButton("Batalkan", null, true) {
-            disconnectAll()
+            disconnectAll(closeApp = false)
         })
         showPage(page)
     }
@@ -445,7 +449,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         val networkCard = FrameLayout(this).apply {
             background = rounded(panelColor, 18, borderColor)
         }
-        networkCard.addView(NetworkVisualizer(this, active = true), FrameLayout.LayoutParams(
+        networkCard.addView(NetworkVisualizer(this, active = true, showDevices = true), FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             dp(92)
         ))
@@ -508,7 +512,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         }, bottomMargin(16))
 
         page.addView(primaryButton("Akhiri Sesi Host") {
-            disconnectAll()
+            disconnectAll(closeApp = true)
         })
         page.addView(text(
             "Bagikan kode ini hanya kepada perangkat tepercaya.",
@@ -611,7 +615,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
 
         page.addView(text(statusMessage, 12f, secondaryText), bottomMargin(18))
         page.addView(outlineButton("Batalkan koneksi", R.drawable.ic_disconnect, true) {
-            disconnectAll()
+            disconnectAll(closeApp = false)
         })
         showPage(page)
     }
@@ -636,7 +640,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         }
         val wifiTile = iconTile(R.drawable.ic_danzku_logo, dp(43))
         bridgeRow.addView(wifiTile)
-        bridgeRow.addView(NetworkVisualizer(this, active = true), LinearLayout.LayoutParams(0, dp(76), 1f).apply {
+        bridgeRow.addView(NetworkVisualizer(this, active = true, showDevices = false), LinearLayout.LayoutParams(0, dp(76), 1f).apply {
             marginStart = dp(5)
             marginEnd = dp(5)
         })
@@ -665,7 +669,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         page.addView(checklist, bottomMargin(19))
 
         page.addView(outlineButton("Putuskan Koneksi", R.drawable.ic_disconnect, true) {
-            disconnectAll()
+            disconnectAll(closeApp = true)
         })
         showPage(page)
     }
@@ -935,7 +939,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
     }
 
     override fun onStatus(message: String) {
-        if (disconnecting) return
+        if (closingApp) return
         statusMessage = message
         val lower = message.lowercase()
         val failed = listOf("gagal", "tidak didukung", "tidak tersedia", "belum tersedia", "tidak valid", "tidak dapat", "nonaktif", "terputus")
@@ -978,10 +982,10 @@ class MainActivity : Activity(), WifiDirectController.Listener {
     }
 
     override fun onGroupRemovalComplete(success: Boolean) {
-        if (!disconnecting) return
-        wifiDisconnectAcknowledged = true
-        if (!success) disconnectWarning = true
-        completeDisconnectIfReady()
+        if (!success && !closingApp) {
+            statusMessage = "Koneksi perangkat belum dapat dilepas. Nonaktifkan Wi-Fi lalu coba lagi."
+            render()
+        }
     }
 
     override fun onClientConnected(hostAddress: String) {
@@ -1139,88 +1143,50 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         waitingForVpnConsent = false
     }
 
-    private fun disconnectAll() {
-        if (disconnecting) return
+    private fun disconnectAll(closeApp: Boolean) {
+        if (closingApp) return
+        closingApp = closeApp
 
         stopHostQrCountdown()
         qrGenerationToken++
-        disconnecting = true
-        hostStopAcknowledged = false
-        clientStopAcknowledged = false
-        wifiDisconnectAcknowledged = false
-        disconnectWarning = false
-
+        qrBitmap?.let { if (!it.isRecycled) it.recycle() }
+        qrBitmap = null
         pendingHostSession = null
         activeHostSession = null
-        qrBitmap?.recycle()
-        qrBitmap = null
         hostStarting = false
         clearClientState()
-        render()
 
+        // Service destruction schedules native cleanup on each service worker thread.
         try {
-            startServiceCompat(Intent(this, HostRelayService::class.java).setAction(HostRelayService.ACTION_STOP))
+            startServiceCompat(
+                Intent(this, HostRelayService::class.java)
+                    .setAction(HostRelayService.ACTION_STOP)
+            )
         } catch (_: Exception) {
-            hostStopAcknowledged = true
-            disconnectWarning = true
         }
         try {
-            startServiceCompat(Intent(this, ClientVpnService::class.java).setAction(ClientVpnService.ACTION_STOP))
+            startServiceCompat(
+                Intent(this, ClientVpnService::class.java)
+                    .setAction(ClientVpnService.ACTION_STOP)
+            )
         } catch (_: Exception) {
-            clientStopAcknowledged = true
-            disconnectWarning = true
         }
 
+        // Submit the group removal request before leaving this screen.
         try {
             wifiDirect.removeGroup()
         } catch (_: Exception) {
-            wifiDisconnectAcknowledged = true
-            disconnectWarning = true
         }
-        completeDisconnectIfReady()
-    }
 
-    private fun renderDisconnectingScreen() {
-        val page = createPage()
-        page.addView(screenTitle("Memutuskan koneksi", "TUNGGU"))
-
-        val card = verticalCard().apply {
-            gravity = Gravity.CENTER
-            setPadding(dp(22), dp(28), dp(22), dp(28))
-        }
-        val progress = ProgressBar(this).apply {
-            isIndeterminate = true
-            indeterminateTintList = android.content.res.ColorStateList.valueOf(accentColor)
-        }
-        card.addView(progress, LinearLayout.LayoutParams(dp(42), dp(42)).apply {
-            bottomMargin = dp(16)
-        })
-        card.addView(text("Mengakhiri sesi dengan aman", 16f, primaryText, true).apply {
-            gravity = Gravity.CENTER
-        })
-        card.addView(text(
-            "Koneksi akan ditutup sebelum Anda kembali ke beranda.",
-            12f,
-            secondaryText
-        ).apply {
-            gravity = Gravity.CENTER
-        }, topMargin(7))
-        page.addView(card, bottomMargin(16))
-        showPage(page)
-    }
-
-    private fun completeDisconnectIfReady() {
-        if (!disconnecting || !hostStopAcknowledged || !clientStopAcknowledged ||
-            !wifiDisconnectAcknowledged
-        ) return
-
-        disconnecting = false
-        statusMessage = if (disconnectWarning) {
-            "Sesi diakhiri. Periksa Wi-Fi perangkat jika koneksi masih aktif."
+        if (closeApp) {
+            Toast.makeText(this, "Sesi diakhiri", Toast.LENGTH_SHORT).show()
+            mainHandler.postDelayed({
+                if (!isFinishing) finishAndRemoveTask()
+            }, 180L)
         } else {
-            "Koneksi terputus. Anda siap untuk memulai lagi."
+            statusMessage = "Sesi dihentikan."
+            render()
         }
-        render()
     }
 
     private fun startServiceCompat(intent: Intent) {
@@ -1256,26 +1222,27 @@ class MainActivity : Activity(), WifiDirectController.Listener {
 
     private class NetworkVisualizer(
         context: Context,
-        private val active: Boolean
+        private val active: Boolean,
+        private val showDevices: Boolean
     ) : View(context) {
         private val density = resources.displayMetrics.density
         private val routePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
-            strokeWidth = 1.15f * density
         }
-        private val pulsePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 1.1f * density
         }
-        private val nodePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
         }
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
         }
-        private val curve = Path()
+        private val route = Path()
+        private val deviceRect = RectF()
+        private val screenRect = RectF()
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
@@ -1286,99 +1253,196 @@ class MainActivity : Activity(), WifiDirectController.Listener {
             val time = SystemClock.uptimeMillis() / 1000f
             val cx = w * 0.5f
             val cy = h * 0.52f
-            val left = w * 0.075f
-            val right = w * 0.925f
-            val intensity = if (active) 1f else 0.58f
+            val intensity = if (active) 1f else 0.62f
+            val deviceW = (h * 0.24f).coerceIn(15f * density, 29f * density)
+            val deviceH = (h * 0.52f).coerceIn(30f * density, 62f * density)
+            val leftDeviceX = w * 0.17f
+            val rightDeviceX = w * 0.83f
+            val pathStart = if (showDevices) leftDeviceX + deviceW * 0.62f else w * 0.035f
+            val pathEnd = if (showDevices) rightDeviceX - deviceW * 0.62f else w * 0.965f
+            val travelWidth = pathEnd - pathStart
+            if (travelWidth <= 0f) return
 
+            // Fine ambient grid.
+            for (row in 0..4) {
+                for (column in 0..20) {
+                    val x = w * (column + 0.5f) / 21f
+                    val y = h * (row + 0.5f) / 5f
+                    val visibility = ((column * 7 + row * 11) % 5) / 5f
+                    dotPaint.color = Color.argb(
+                        (12 + visibility * 12).toInt(),
+                        142, 219, 151
+                    )
+                    canvas.drawCircle(x, y, 0.55f * density, dotPaint)
+                }
+            }
+
+            // Three softly layered data routes connect both devices.
             for (lane in -1..1) {
-                val offset = lane * h * 0.22f
-                curve.reset()
-                curve.moveTo(left, cy)
-                curve.cubicTo(w * 0.30f, cy - offset, w * 0.70f, cy + offset, right, cy)
+                val offset = lane * h * 0.16f
+                route.reset()
+                route.moveTo(pathStart, cy)
+                route.cubicTo(
+                    cx - travelWidth * 0.24f, cy - offset,
+                    cx + travelWidth * 0.24f, cy + offset,
+                    pathEnd, cy
+                )
                 routePaint.color = Color.argb(
-                    (if (lane == 0) 135f else 62f).toInt(),
-                    126, 231, 113
+                    ((if (lane == 0) 132f else 42f) * intensity).toInt(),
+                    139, 239, 125
                 )
-                routePaint.strokeWidth = (if (lane == 0) 1.8f else 1.0f) * density
-                canvas.drawPath(curve, routePaint)
+                routePaint.strokeWidth = (if (lane == 0) 1.75f else 0.9f) * density
+                canvas.drawPath(route, routePaint)
             }
 
+            // Rotating orbital ring around the central wireless hub.
+            canvas.save()
+            canvas.rotate(time * (if (active) 7f else 3f), cx, cy)
+            glowPaint.color = Color.argb((45 * intensity).toInt(), 157, 250, 177)
+            glowPaint.strokeWidth = 0.9f * density
+            canvas.drawOval(
+                RectF(cx - h * 0.31f, cy - h * 0.16f, cx + h * 0.31f, cy + h * 0.16f),
+                glowPaint
+            )
+            canvas.restore()
+
+            // Expanding signal rings.
             for (ring in 0..2) {
-                val phase = (time * 0.34f + ring / 3f) % 1f
-                val radius = (10f + phase * 30f) * density
-                pulsePaint.color = Color.argb(
-                    ((1f - phase) * 78f * intensity).toInt().coerceIn(0, 255),
-                    139, 244, 145
+                val phase = (time * (if (active) 0.40f else 0.22f) + ring / 3f) % 1f
+                glowPaint.color = Color.argb(
+                    ((1f - phase) * 82f * intensity).toInt().coerceIn(0, 255),
+                    151, 246, 147
                 )
-                canvas.drawCircle(cx, cy, radius, pulsePaint)
+                glowPaint.strokeWidth = 1f * density
+                canvas.drawCircle(cx, cy, 10f * density + phase * h * 0.23f, glowPaint)
             }
 
-            for (index in 0 until 8) {
-                val progress = (time * (if (active) 0.23f else 0.12f) + index / 8f) % 1f
-                val t = if (index % 2 == 0) progress else 1f - progress
+            // Data packets travel in both directions with short light trails.
+            val packetCount = if (showDevices) 9 else 5
+            for (index in 0 until packetCount) {
+                val progress = (time * (if (active) 0.34f else 0.15f) +
+                    index.toFloat() / packetCount) % 1f
+                val reverse = index % 2 == 1
+                val t = if (reverse) 1f - progress else progress
                 val point = pointOnCurve(
-                    t, left, cy, w * 0.30f, cy - h * 0.17f,
-                    w * 0.70f, cy + h * 0.17f, right, cy
+                    t, pathStart, cy,
+                    cx - travelWidth * 0.24f, cy - h * 0.16f,
+                    cx + travelWidth * 0.24f, cy + h * 0.16f,
+                    pathEnd, cy
                 )
-                val radius = (1.5f + (index % 3) * 0.55f) * density
-                nodePaint.color = if (index % 3 == 0) {
-                    Color.argb((230 * intensity).toInt(), 151, 249, 220)
+                val tailT = if (reverse) {
+                    (t + 0.045f).coerceAtMost(1f)
                 } else {
-                    Color.argb((205 * intensity).toInt(), 158, 245, 126)
+                    (t - 0.045f).coerceAtLeast(0f)
                 }
-                canvas.drawCircle(point.first, point.second, radius, nodePaint)
-                if (index % 2 == 0) {
-                    pulsePaint.color = Color.argb((52 * intensity).toInt(), 145, 242, 150)
-                    canvas.drawCircle(point.first, point.second, radius * 2.7f, pulsePaint)
-                }
-            }
-
-            for (x in floatArrayOf(left, right)) {
-                pulsePaint.color = Color.argb((105 * intensity).toInt(), 146, 244, 136)
-                canvas.drawCircle(x, cy, 6.5f * density, pulsePaint)
-                nodePaint.color = Color.rgb(173, 251, 172)
-                canvas.drawCircle(x, cy, 2.6f * density, nodePaint)
-            }
-
-            val hubRadius = 13f * density
-            fillPaint.color = Color.rgb(126, 226, 83)
-            canvas.drawCircle(cx, cy, hubRadius, fillPaint)
-            fillPaint.color = Color.rgb(16, 30, 21)
-            canvas.drawCircle(cx, cy, hubRadius * 0.78f, fillPaint)
-
-            routePaint.color = Color.rgb(173, 251, 172)
-            routePaint.strokeWidth = 1.35f * density
-            val arcOne = RectF(
-                cx - 6.6f * density, cy - 5.8f * density,
-                cx + 6.6f * density, cy + 7.4f * density
-            )
-            val arcTwo = RectF(
-                cx - 4.2f * density, cy - 2.5f * density,
-                cx + 4.2f * density, cy + 5.8f * density
-            )
-            canvas.drawArc(arcOne, 222f, 96f, false, routePaint)
-            canvas.drawArc(arcTwo, 222f, 96f, false, routePaint)
-            nodePaint.color = Color.rgb(173, 251, 172)
-            canvas.drawCircle(cx, cy + 4.4f * density, 1.25f * density, nodePaint)
-
-            val satellites = arrayOf(
-                Pair(w * 0.23f, h * 0.20f),
-                Pair(w * 0.77f, h * 0.80f),
-                Pair(w * 0.34f, h * 0.84f),
-                Pair(w * 0.67f, h * 0.16f)
-            )
-            satellites.forEachIndexed { index, point ->
-                val breathe = 0.65f + 0.35f * sin(time * 1.7f + index).toFloat()
-                nodePaint.color = Color.argb(
-                    (90f * intensity * breathe).toInt(),
-                    149, 239, 173
+                val tail = pointOnCurve(
+                    tailT, pathStart, cy,
+                    cx - travelWidth * 0.24f, cy - h * 0.16f,
+                    cx + travelWidth * 0.24f, cy + h * 0.16f,
+                    pathEnd, cy
                 )
-                canvas.drawCircle(point.first, point.second, (1.2f + breathe) * density, nodePaint)
+                routePaint.color = Color.argb((105 * intensity).toInt(), 161, 250, 176)
+                routePaint.strokeWidth = (1.2f + (index % 3) * 0.35f) * density
+                canvas.drawLine(tail.first, tail.second, point.first, point.second, routePaint)
+
+                val radius = (1.35f + (index % 3) * 0.55f) * density
+                dotPaint.color = if (index % 3 == 0) {
+                    Color.rgb(190, 255, 219)
+                } else {
+                    Color.rgb(162, 246, 124)
+                }
+                canvas.drawCircle(point.first, point.second, radius, dotPaint)
             }
+
+            if (showDevices) {
+                drawDevice(canvas, leftDeviceX, cy, deviceW, deviceH, time)
+                drawDevice(canvas, rightDeviceX, cy, deviceW, deviceH, time + 1.2f)
+            } else {
+                drawEndpoint(canvas, pathStart, cy, time)
+                drawEndpoint(canvas, pathEnd, cy, time + 0.7f)
+            }
+
+            // Central wireless core.
+            val coreRadius = (if (showDevices) 13f else 10f) * density
+            fillPaint.color = Color.rgb(126, 226, 83)
+            canvas.drawCircle(cx, cy, coreRadius, fillPaint)
+            fillPaint.color = Color.rgb(12, 24, 17)
+            canvas.drawCircle(cx, cy, coreRadius * 0.79f, fillPaint)
+
+            glowPaint.color = Color.rgb(177, 255, 174)
+            glowPaint.strokeWidth = 1.35f * density
+            val arcScale = coreRadius / 13f
+            canvas.drawArc(
+                RectF(
+                    cx - 7f * density * arcScale,
+                    cy - 7f * density * arcScale,
+                    cx + 7f * density * arcScale,
+                    cy + 7f * density * arcScale
+                ),
+                220f, 100f, false, glowPaint
+            )
+            canvas.drawArc(
+                RectF(
+                    cx - 4.4f * density * arcScale,
+                    cy - 4.5f * density * arcScale,
+                    cx + 4.4f * density * arcScale,
+                    cy + 4.5f * density * arcScale
+                ),
+                220f, 100f, false, glowPaint
+            )
+            dotPaint.color = Color.rgb(177, 255, 174)
+            canvas.drawCircle(cx, cy + 4.1f * density * arcScale, 1.15f * density, dotPaint)
 
             if (isAttachedToWindow && visibility == VISIBLE) {
-                postInvalidateOnAnimation()
+                postInvalidateDelayed(if (active) 24L else 38L)
             }
+        }
+
+        private fun drawEndpoint(canvas: Canvas, x: Float, y: Float, phase: Float) {
+            val breathe = 0.55f + 0.45f * sin(phase * 1.8f)
+            glowPaint.color = Color.argb((58f * breathe).toInt(), 144, 245, 137)
+            glowPaint.strokeWidth = 1f * density
+            canvas.drawCircle(x, y, 5.5f * density + breathe * 2f * density, glowPaint)
+            dotPaint.color = Color.rgb(176, 255, 169)
+            canvas.drawCircle(x, y, 2.1f * density, dotPaint)
+        }
+
+        private fun drawDevice(
+            canvas: Canvas,
+            centerX: Float,
+            centerY: Float,
+            deviceW: Float,
+            deviceH: Float,
+            time: Float
+        ) {
+            val breathe = 0.72f + 0.28f * sin(time * 1.55f)
+            val halfW = deviceW * 0.5f
+            val halfH = deviceH * 0.5f
+            deviceRect.set(
+                centerX - halfW, centerY - halfH,
+                centerX + halfW, centerY + halfH
+            )
+            glowPaint.color = Color.argb((85f * breathe).toInt(), 143, 244, 125)
+            glowPaint.strokeWidth = 1.25f * density
+            canvas.drawRoundRect(deviceRect, 5f * density, 5f * density, glowPaint)
+
+            screenRect.set(
+                deviceRect.left + 3f * density,
+                deviceRect.top + 5f * density,
+                deviceRect.right - 3f * density,
+                deviceRect.bottom - 5f * density
+            )
+            fillPaint.color = Color.argb(110, 112, 191, 118)
+            canvas.drawRoundRect(screenRect, 2.5f * density, 2.5f * density, fillPaint)
+
+            dotPaint.color = Color.argb(190, 200, 255, 198)
+            canvas.drawCircle(centerX, deviceRect.top + 2.8f * density, 0.8f * density, dotPaint)
+            glowPaint.color = Color.argb((95f * breathe).toInt(), 165, 248, 162)
+            glowPaint.strokeWidth = 1f * density
+            canvas.drawLine(
+                centerX - 3f * density, centerY,
+                centerX + 3f * density, centerY, glowPaint
+            )
         }
 
         private fun pointOnCurve(
