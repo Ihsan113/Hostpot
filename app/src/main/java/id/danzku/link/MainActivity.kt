@@ -31,9 +31,9 @@ import java.security.SecureRandom
 
 class MainActivity : Activity(), WifiDirectController.Listener {
 
-    private val backgroundColor = Color.rgb(10, 16, 25)
-    private val panelColor = Color.rgb(20, 30, 43)
-    private val accentColor = Color.rgb(101, 224, 177)
+    private val backgroundColor = Color.rgb(13, 18, 18)
+    private val panelColor = Color.rgb(24, 31, 29)
+    private val accentColor = Color.rgb(150, 244, 125)
     private val primaryText = Color.rgb(241, 246, 250)
     private val secondaryText = Color.rgb(157, 172, 188)
 
@@ -155,77 +155,172 @@ class MainActivity : Activity(), WifiDirectController.Listener {
     }
 
     private fun render() {
+        val wideLayout = resources.configuration.screenWidthDp >= 600
+        val horizontalPadding = dp(if (wideLayout) 30 else 22)
+
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(28), dp(22), dp(24))
+            setPadding(horizontalPadding, dp(24), horizontalPadding, dp(28))
             setBackgroundColor(backgroundColor)
         }
 
-        page.addView(text("DANZKU  /  LINK", 12f, accentColor, true), bottomMargin(16))
-        page.addView(text("Internet,\nlebih mudah dibagikan.", 29f, primaryText, true), bottomMargin(10))
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val logoTile = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            background = rounded(Color.rgb(33, 39, 34), 16)
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+        }
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.ic_danzku_logo)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "Logo Danzku Link"
+        }
+        logoTile.addView(logo, LinearLayout.LayoutParams(dp(48), dp(48)))
+        header.addView(logoTile, LinearLayout.LayoutParams(dp(58), dp(58)).apply {
+            marginEnd = dp(13)
+        })
+
+        val brand = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val brandName = text("DANZKU LINK", 15f, primaryText, true).apply {
+            letterSpacing = 0.08f
+        }
+        val brandTag = text("WIRELESS INTERNET BRIDGE", 9f, secondaryText, true).apply {
+            letterSpacing = 0.12f
+        }
+        brand.addView(brandName)
+        brand.addView(brandTag, topMargin(3))
+        header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
+        page.addView(header, bottomMargin(28))
+
+        page.addView(text("Internet,\\nlebih mudah dibagikan.", 29f, primaryText, true), bottomMargin(9))
         page.addView(text(
-            "Satu APK untuk dua HP. Hubungkan lewat Wi-Fi Direct, lalu teruskan trafik melalui tunnel.",
-            14f,
+            "Hubungkan dua perangkat secara langsung. Satu menjadi Host, satu lagi menerima koneksi.",
+            13f,
             secondaryText
         ), bottomMargin(22))
 
+        val isActive = activeHostSession != null || clientStartRequested
         val statusCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(15), dp(16), dp(15))
-            background = rounded(panelColor, 18)
+            background = rounded(panelColor, 18, Color.rgb(45, 58, 51))
         }
-        statusCard.addView(text("STATUS KONEKSI", 10f, accentColor, true))
-        statusCard.addView(text(statusMessage, 14f, primaryText), topMargin(7))
-        page.addView(statusCard, bottomMargin(18))
+        val statusMark = ImageView(this).apply {
+            setImageResource(R.drawable.ic_danzku_logo)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "Status jaringan"
+        }
+        statusCard.addView(statusMark, LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+            marginEnd = dp(13)
+        })
+
+        val statusText = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        statusText.addView(text("STATUS KONEKSI", 9f, accentColor, true))
+        statusText.addView(text(statusMessage, 13f, primaryText), topMargin(5))
+        statusCard.addView(statusText, LinearLayout.LayoutParams(0, -2, 1f))
+
+        val statusPill = TextView(this).apply {
+            text = if (isActive) "ACTIVE" else "STANDBY"
+            textSize = 8.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(if (isActive) Color.rgb(178, 255, 190) else secondaryText)
+            setPadding(dp(9), dp(6), dp(9), dp(6))
+            background = rounded(
+                if (isActive) Color.rgb(31, 65, 43) else Color.rgb(39, 48, 47),
+                20
+            )
+        }
+        statusCard.addView(statusPill, LinearLayout.LayoutParams(-2, -2).apply {
+            marginStart = dp(8)
+        })
+        page.addView(statusCard, bottomMargin(24))
 
         qrBitmap?.let { bitmap ->
             val qrCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(16), dp(16), dp(16), dp(16))
-                background = rounded(Color.WHITE, 18)
+                setPadding(dp(18), dp(18), dp(18), dp(17))
+                background = rounded(Color.WHITE, 20)
             }
+            qrCard.addView(text("QR PAIRING SIAP", 10f, Color.rgb(36, 74, 49), true))
+            qrCard.addView(text(
+                "Pindai dari perangkat Client untuk menghubungkan kedua HP.",
+                12f,
+                Color.rgb(70, 83, 76)
+            ), topMargin(5))
             val qrImage = ImageView(this).apply {
                 setImageBitmap(bitmap)
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 contentDescription = "QR pairing Danzku Link"
             }
-            qrCard.addView(qrImage, LinearLayout.LayoutParams(dp(232), dp(232)))
+            qrCard.addView(qrImage, LinearLayout.LayoutParams(dp(224), dp(224)).apply {
+                topMargin = dp(12)
+                bottomMargin = dp(8)
+            })
             val caption = TextView(this).apply {
-                text = "SCAN DARI HP PENERIMA • BERLAKU 5 MENIT"
-                textSize = 10f
-                setTextColor(Color.rgb(25, 42, 48))
+                text = "BERLAKU 5 MENIT  •  JANGAN BAGIKAN QR KE ORANG LAIN"
+                textSize = 8.5f
+                setTextColor(Color.rgb(73, 88, 78))
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
             }
-            qrCard.addView(caption, topMargin(8))
-            page.addView(qrCard, bottomMargin(14))
+            qrCard.addView(caption)
+            page.addView(qrCard, bottomMargin(18))
         }
 
-        page.addView(actionCard(
+        page.addView(text("PILIH PERAN", 10f, accentColor, true), bottomMargin(10))
+
+        val actionRow = LinearLayout(this).apply {
+            orientation = if (wideLayout) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        }
+        val hostCard = actionCard(
+            R.drawable.ic_host,
             "MODE HOST",
             "Bagikan Internet",
-            "Buat grup Wi-Fi Direct dan mulai relay internet.",
+            "Jadikan HP ini sumber koneksi untuk perangkat lain.",
             "MULAI HOST  →"
         ) {
             withWifiPermission { wifiDirect.createGroup() }
-        }, bottomMargin(12))
-
-        page.addView(actionCard(
+        }
+        val clientCard = actionCard(
+            R.drawable.ic_client,
             "MODE CLIENT",
             "Terima Internet",
-            "Scan QR Host, gabung ke jaringan, lalu aktifkan VPN.",
+            "Scan QR dari Host untuk menerima koneksi internet.",
             "SCAN QR  →"
         ) {
             withWifiPermission { scanPairingQr() }
-        }, bottomMargin(12))
+        }
+
+        if (wideLayout) {
+            actionRow.addView(hostCard, LinearLayout.LayoutParams(0, -1, 1f).apply {
+                marginEnd = dp(7)
+            })
+            actionRow.addView(clientCard, LinearLayout.LayoutParams(0, -1, 1f).apply {
+                marginStart = dp(7)
+            })
+        } else {
+            actionRow.addView(hostCard, bottomMargin(12))
+            actionRow.addView(clientCard)
+        }
+        page.addView(actionRow, bottomMargin(12))
 
         if (activeHostSession != null) {
             page.addView(actionCard(
+                R.drawable.ic_refresh,
                 "PAIRING",
                 "Perbarui QR",
                 "Buat kode pairing baru dengan masa berlaku lima menit.",
-                "BUAT QR BARU"
+                "BUAT QR BARU  →"
             ) {
                 refreshHostQr()
                 statusMessage = "QR pairing baru siap dipindai."
@@ -233,32 +328,54 @@ class MainActivity : Activity(), WifiDirectController.Listener {
             }, bottomMargin(12))
         }
 
-        page.addView(actionCard(
-            "KONEKSI",
-            "Putuskan koneksi",
-            "Matikan relay Host/VPN Client dan hapus grup Wi-Fi Direct.",
-            "DISCONNECT"
-        ) {
-            disconnectAll()
-        }, bottomMargin(18))
+        val disconnectButton = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = rounded(panelColor, 16, Color.rgb(65, 72, 68))
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Putuskan koneksi"
+            setOnClickListener { disconnectAll() }
+        }
+        val disconnectIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_disconnect)
+            setColorFilter(Color.rgb(238, 153, 145))
+        }
+        disconnectButton.addView(disconnectIcon, LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+            marginEnd = dp(9)
+        })
+        disconnectButton.addView(text("Putuskan koneksi", 12f, primaryText, true))
+        page.addView(disconnectButton, bottomMargin(20))
 
         val footnote = text(
-            "ANDROID 12+  •  TANPA ROOT  •  TANPA IKLAN\nWI-FI DIRECT + SOCKS5 + VPN TUNNEL",
+            "WI-FI DIRECT  •  SOCKS5  •  VPN TUNNEL\\nANDROID 12+  ·  TANPA ROOT",
             9f,
             secondaryText,
             true
-        )
-        footnote.gravity = Gravity.CENTER
+        ).apply {
+            gravity = Gravity.CENTER
+            letterSpacing = 0.08f
+        }
         page.addView(footnote)
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(backgroundColor)
-            addView(page)
+            isFillViewport = true
         }
+        val frame = android.widget.FrameLayout(this)
+        val contentWidth = minOf(dp(760), resources.displayMetrics.widthPixels - dp(36))
+        frame.addView(page, android.widget.FrameLayout.LayoutParams(
+            contentWidth,
+            -2,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ))
+        scroll.addView(frame, ScrollView.LayoutParams(-1, -2))
         setContentView(scroll)
     }
 
     private fun actionCard(
+        iconRes: Int,
         eyebrow: String,
         title: String,
         description: String,
@@ -266,17 +383,39 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         action: () -> Unit
     ): View {
         val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(17), dp(16), dp(17), dp(16))
-            background = rounded(panelColor, 18, Color.rgb(39, 55, 70))
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(15), dp(16), dp(15), dp(16))
+            background = rounded(panelColor, 18, Color.rgb(44, 57, 50))
+            minimumHeight = dp(128)
             isClickable = true
             isFocusable = true
+            contentDescription = title + ". " + description + " " + actionLabel
             setOnClickListener { action() }
         }
-        card.addView(text(eyebrow, 10f, accentColor, true))
-        card.addView(text(title, 19f, primaryText, true), topMargin(7))
-        card.addView(text(description, 12f, secondaryText), topMargin(4))
-        card.addView(text(actionLabel, 10f, accentColor, true), topMargin(15))
+
+        val iconTile = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            background = rounded(Color.rgb(32, 57, 41), 15)
+        }
+        val icon = ImageView(this).apply {
+            setImageResource(iconRes)
+            setColorFilter(accentColor)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        iconTile.addView(icon, LinearLayout.LayoutParams(dp(25), dp(25)))
+        card.addView(iconTile, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+            marginEnd = dp(13)
+        })
+
+        val copy = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        copy.addView(text(eyebrow, 9f, accentColor, true))
+        copy.addView(text(title, 17f, primaryText, true), topMargin(5))
+        copy.addView(text(description, 11.5f, secondaryText), topMargin(4))
+        copy.addView(text(actionLabel, 9f, accentColor, true), topMargin(12))
+        card.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
         return card
     }
 
