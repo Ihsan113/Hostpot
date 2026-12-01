@@ -370,7 +370,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
             -2,
             Gravity.TOP or Gravity.CENTER_HORIZONTAL
         ))
-        scroll.addView(frame, ScrollView.LayoutParams(-1, -2))
+        scroll.addView(frame, android.widget.FrameLayout.LayoutParams(-1, -2))
         setContentView(scroll)
     }
 
