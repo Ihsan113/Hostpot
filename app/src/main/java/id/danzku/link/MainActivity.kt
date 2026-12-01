@@ -289,7 +289,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
         }
         statusCopy.addView(text("STATUS KONEKSI", 8.5f, accentColor, true))
         statusCopy.addView(text(
-            "Wi-Fi Direct aktif. Pilih Host atau Client.",
+            statusMessage,
             11.5f,
             primaryText
         ), topMargin(5))
@@ -929,7 +929,7 @@ class MainActivity : Activity(), WifiDirectController.Listener {
     override fun onStatus(message: String) {
         statusMessage = message
         val lower = message.lowercase()
-        val failed = listOf("gagal", "tidak didukung", "tidak tersedia", "belum tersedia", "tidak valid", "tidak dapat")
+        val failed = listOf("gagal", "tidak didukung", "tidak tersedia", "belum tersedia", "tidak valid", "tidak dapat", "nonaktif", "terputus")
             .any { lower.contains(it) }
 
         if (clientFlowActive && failed && !clientTunnelReady) {
